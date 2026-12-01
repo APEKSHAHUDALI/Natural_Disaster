@@ -1,6 +1,33 @@
-# Ignore database files
-BDA/database/*.db
+# Silver-layer SQLite database (110 MB) — fetch with `python -m disaster_intel fetch-db`
+BDA/database/
 
-# Ignore Python cache files
+# Lakehouse build staging
+BDA/lakehouse/*.__staging__/
+BDA/lakehouse/*.__previous__/
+
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+
+# Generated reports
+*.pdf

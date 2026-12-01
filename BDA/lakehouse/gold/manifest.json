@@ -1,0 +1,246 @@
+{
+  "schema_version": 2,
+  "builder_version": "2.0.0",
+  "built_at": "2026-12-01T15:26:48+00:00",
+  "source": {
+    "path": "natural_disasters_bda.db",
+    "bytes": 115130368,
+    "sha256": "faa678bdf1d9696106350c2966ed766c088c863e348d8063e270e9694a425f54"
+  },
+  "tables": {
+    "disaster_events": {
+      "rows": 246611,
+      "files": 42,
+      "bytes": 11928937
+    },
+    "earthquake_metrics": {
+      "rows": 12157,
+      "files": 1,
+      "bytes": 186395
+    },
+    "storm_metrics": {
+      "rows": 234454,
+      "files": 1,
+      "bytes": 4732657
+    },
+    "weather_observations": {
+      "rows": 50,
+      "files": 1,
+      "bytes": 10816
+    }
+  },
+  "partitions": [
+    {
+      "disaster_type": "EARTHQUAKE",
+      "year": 2018,
+      "rows": 1822
+    },
+    {
+      "disaster_type": "EARTHQUAKE",
+      "year": 2019,
+      "rows": 1645
+    },
+    {
+      "disaster_type": "EARTHQUAKE",
+      "year": 2020,
+      "rows": 1450
+    },
+    {
+      "disaster_type": "EARTHQUAKE",
+      "year": 2021,
+      "rows": 2227
+    },
+    {
+      "disaster_type": "EARTHQUAKE",
+      "year": 2022,
+      "rows": 1726
+    },
+    {
+      "disaster_type": "EARTHQUAKE",
+      "year": 2023,
+      "rows": 1780
+    },
+    {
+      "disaster_type": "EARTHQUAKE",
+      "year": 2024,
+      "rows": 1507
+    },
+    {
+      "disaster_type": "FLOOD",
+      "year": 2018,
+      "rows": 9202
+    },
+    {
+      "disaster_type": "FLOOD",
+      "year": 2019,
+      "rows": 8124
+    },
+    {
+      "disaster_type": "FLOOD",
+      "year": 2020,
+      "rows": 6273
+    },
+    {
+      "disaster_type": "FLOOD",
+      "year": 2021,
+      "rows": 6828
+    },
+    {
+      "disaster_type": "FLOOD",
+      "year": 2022,
+      "rows": 5058
+    },
+    {
+      "disaster_type": "FLOOD",
+      "year": 2023,
+      "rows": 5371
+    },
+    {
+      "disaster_type": "FLOOD",
+      "year": 2024,
+      "rows": 6559
+    },
+    {
+      "disaster_type": "HAIL",
+      "year": 2018,
+      "rows": 7863
+    },
+    {
+      "disaster_type": "HAIL",
+      "year": 2019,
+      "rows": 8225
+    },
+    {
+      "disaster_type": "HAIL",
+      "year": 2020,
+      "rows": 7677
+    },
+    {
+      "disaster_type": "HAIL",
+      "year": 2021,
+      "rows": 6268
+    },
+    {
+      "disaster_type": "HAIL",
+      "year": 2022,
+      "rows": 7180
+    },
+    {
+      "disaster_type": "HAIL",
+      "year": 2023,
+      "rows": 10150
+    },
+    {
+      "disaster_type": "HAIL",
+      "year": 2024,
+      "rows": 8054
+    },
+    {
+      "disaster_type": "LANDSLIDE",
+      "year": 2018,
+      "rows": 136
+    },
+    {
+      "disaster_type": "LANDSLIDE",
+      "year": 2019,
+      "rows": 179
+    },
+    {
+      "disaster_type": "LANDSLIDE",
+      "year": 2020,
+      "rows": 92
+    },
+    {
+      "disaster_type": "LANDSLIDE",
+      "year": 2021,
+      "rows": 212
+    },
+    {
+      "disaster_type": "LANDSLIDE",
+      "year": 2022,
+      "rows": 179
+    },
+    {
+      "disaster_type": "LANDSLIDE",
+      "year": 2023,
+      "rows": 139
+    },
+    {
+      "disaster_type": "LANDSLIDE",
+      "year": 2024,
+      "rows": 171
+    },
+    {
+      "disaster_type": "SEVERE_STORM",
+      "year": 2018,
+      "rows": 14620
+    },
+    {
+      "disaster_type": "SEVERE_STORM",
+      "year": 2019,
+      "rows": 17093
+    },
+    {
+      "disaster_type": "SEVERE_STORM",
+      "year": 2020,
+      "rows": 19315
+    },
+    {
+      "disaster_type": "SEVERE_STORM",
+      "year": 2021,
+      "rows": 15527
+    },
+    {
+      "disaster_type": "SEVERE_STORM",
+      "year": 2022,
+      "rows": 17595
+    },
+    {
+      "disaster_type": "SEVERE_STORM",
+      "year": 2023,
+      "rows": 18061
+    },
+    {
+      "disaster_type": "SEVERE_STORM",
+      "year": 2024,
+      "rows": 18363
+    },
+    {
+      "disaster_type": "TORNADO",
+      "year": 2018,
+      "rows": 1256
+    },
+    {
+      "disaster_type": "TORNADO",
+      "year": 2019,
+      "rows": 1379
+    },
+    {
+      "disaster_type": "TORNADO",
+      "year": 2020,
+      "rows": 1253
+    },
+    {
+      "disaster_type": "TORNADO",
+      "year": 2021,
+      "rows": 1536
+    },
+    {
+      "disaster_type": "TORNADO",
+      "year": 2022,
+      "rows": 1384
+    },
+    {
+      "disaster_type": "TORNADO",
+      "year": 2023,
+      "rows": 1279
+    },
+    {
+      "disaster_type": "TORNADO",
+      "year": 2024,
+      "rows": 1853
+    }
+  ],
+  "severity_reclassified": 18059,
+  "build_seconds": 10.37
+}
