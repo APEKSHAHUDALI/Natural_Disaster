@@ -25,7 +25,10 @@ def suggest_chart(columns: list[str], rows: list[list]) -> dict | None:
     for time_col in ("year", "month", "period"):
         if time_col in lower:
             x = columns[lower.index(time_col)]
-            series = next((c for c in columns if c.lower() in ("disaster_type", "hazard")), None)
+            series = next((c for c in columns if c.lower() in ("disaster_type", "hazard", "state", "country")), None)
+            if "difference" in lower and len(measures) >= 3:
+                pair = [m for m in measures if m.lower() != "difference"][:2]
+                return {"type": "bar", "x": x, "y": pair, "series": None}
             return {"type": "line" if len(rows) > 3 else "bar", "x": x, "y": measures[:2], "series": series}
     categorical = [i for i in range(len(columns)) if i not in numeric]
     if categorical and len(rows) <= 60:

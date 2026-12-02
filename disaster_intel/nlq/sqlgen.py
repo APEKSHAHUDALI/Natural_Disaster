@@ -199,11 +199,18 @@ class SQLBuilder:
         if intent == "TREND":
             agg = e.agg_col if e.agg_col in CORE_NUMERIC else None
             extra = f",\n       SUM({self._metric(agg)}) AS {agg}" if agg and agg not in ("total_economic_loss_usd", "fatalities_total") else ""
-            sql = (
-                f"SELECT d.year, COUNT(*) AS events, SUM(d.total_economic_loss_usd) AS loss_usd,\n"
-                f"       SUM(d.fatalities_total) AS fatalities{extra}\nFROM disasters d{j}{self._where(e)}\n"
-                f"GROUP BY 1\nORDER BY 1"
-            )
+            if len(e.disaster_types) >= 2:
+                sql = (
+                    f"SELECT d.year, d.disaster_type, COUNT(*) AS events, SUM(d.total_economic_loss_usd) AS loss_usd,\n"
+                    f"       SUM(d.fatalities_total) AS fatalities{extra}\nFROM disasters d{j}{self._where(e)}\n"
+                    f"GROUP BY 1, 2\nORDER BY 1, 2"
+                )
+            else:
+                sql = (
+                    f"SELECT d.year, COUNT(*) AS events, SUM(d.total_economic_loss_usd) AS loss_usd,\n"
+                    f"       SUM(d.fatalities_total) AS fatalities{extra}\nFROM disasters d{j}{self._where(e)}\n"
+                    f"GROUP BY 1\nORDER BY 1"
+                )
             return sql, f"Year-by-year trend for {scope}."
 
         if intent == "SEASONAL":
@@ -294,6 +301,58 @@ class SQLBuilder:
             return sql, f"Storm/flood events ({scope}) with hazard metrics."
 
         if intent == "COMPARE":
+            if e.group_by in ("year", "month") or e.wants_diff:
+                dim = e.group_by if e.group_by in ("year", "month") else "year"
+                dcol = DIM_COLS[dim]
+                agg = e.agg_col if e.agg_col in CORE_NUMERIC else None
+                metric_suffix = ALIASES.get(agg, agg) if agg else "events"
+
+                def _agg_expr(cond: str | None = None) -> str:
+                    f_clause = f" FILTER (WHERE {cond})" if cond else ""
+                    if agg:
+                        return f"COALESCE(SUM({self._metric(agg)}){f_clause}, 0)"
+                    return f"COUNT(*){f_clause}"
+
+                def _slug(val: str) -> str:
+                    return "".join(ch if ch.isalnum() else "_" for ch in val.lower()).strip("_")
+
+                if len(e.states) == 2:
+                    a, b = e.states[0], e.states[1]
+                    col_cmp, ca, cb = "d.state_province", a, b
+                    aa, ab = f"{_slug(a)}_{metric_suffix}", f"{_slug(b)}_{metric_suffix}"
+                elif len(e.countries) == 2:
+                    a, b = e.countries[0], e.countries[1]
+                    col_cmp, ca, cb = "d.country_iso3", a, b
+                    aa, ab = f"{_slug(self.country_names.get(a, a))}_{metric_suffix}", f"{_slug(self.country_names.get(b, b))}_{metric_suffix}"
+                elif len(e.disaster_types) == 2:
+                    a, b = e.disaster_types[0], e.disaster_types[1]
+                    col_cmp, ca, cb = "d.disaster_type", a, b
+                    aa, ab = f"{_slug(a)}_{metric_suffix}", f"{_slug(b)}_{metric_suffix}"
+                else:
+                    col_cmp = None
+
+                if col_cmp is not None:
+                    ea = _agg_expr(f"{col_cmp} = {lit(ca)}")
+                    eb = _agg_expr(f"{col_cmp} = {lit(cb)}")
+                    order_sql = f"difference {e.diff_dir}, 1 ASC" if e.wants_diff else "1 ASC"
+                    sql = (
+                        f"SELECT d.{dcol} AS {dim},\n"
+                        f"       {ea} AS {aa},\n"
+                        f"       {eb} AS {ab},\n"
+                        f"       ABS({ea} - {eb}) AS difference\n"
+                        f"FROM disasters d{j}{self._where(e)}\nGROUP BY 1\nORDER BY {order_sql}"
+                    )
+                    label_word = "Yearly" if dim == "year" else "Monthly"
+                    return sql, f"{label_word} comparison ({scope})."
+
+                group_col = "d.state_province" if len(e.states) >= 2 else ("d.country_name" if len(e.countries) >= 2 else "d.disaster_type")
+                group_alias = "state" if len(e.states) >= 2 else ("country" if len(e.countries) >= 2 else "hazard")
+                sql = (
+                    f"SELECT d.{dcol} AS {dim}, {group_col} AS {group_alias}, {_agg_expr()} AS {metric_suffix}\n"
+                    f"FROM disasters d{j}{self._where(e)}\nGROUP BY 1, 2\nORDER BY 1, 3 DESC"
+                )
+                return sql, f"Temporal comparison ({scope})."
+
             if len(e.states) >= 2 or len(e.countries) >= 2:
                 col, label = ("state_province", "state") if len(e.states) >= 2 else ("country_name", "country")
                 sql = (

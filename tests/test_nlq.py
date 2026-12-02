@@ -87,6 +87,17 @@ def test_guard_adds_limit_but_keeps_aggregates():
         ("What is the average earthquake magnitude?", "ok", lambda r: r["columns"][0] == "avg_magnitude"),
         ("Show disasters by state", "ok", lambda r: r["columns"][0] == "state"),
         ("Compare Texas and Kentucky", "ok", lambda r: r["intent"] == "COMPARE"),
+        (
+            "compare the annual number of severe storms and floods, and identify the year with the largest difference",
+            "ok",
+            lambda r: r["intent"] == "COMPARE" and "year" in r["columns"] and "difference" in r["columns"] and "largest difference" in r["explanation"],
+        ),
+        (
+            "compare the annual economic loss of Texas and Kentucky, and find the year with the largest difference",
+            "ok",
+            lambda r: r["intent"] == "COMPARE" and "year" in r["columns"] and "difference" in r["columns"],
+        ),
+        ("Which year had the most tornadoes?", "ok", lambda r: r["intent"] == "ORDER_RANK" and r["columns"][0] == "year"),
         ("Show yearly disaster trends", "ok", lambda r: r["chart"]["type"] == "line"),
         ("Which month has the most tornadoes?", "ok", lambda r: r["intent"] == "SEASONAL"),
         ("Floods in France", "no_data", lambda r: "France" in r["explanation"]),

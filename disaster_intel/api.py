@@ -176,13 +176,29 @@ def severity_matrix(store: StoreDep, f: FiltersQ) -> dict:
 
 
 @app.get("/api/geo/grid", tags=["geo"])
-def geo_grid(store: StoreDep, f: FiltersQ, cell: float = Query(1.0, ge=0.1, le=10)) -> dict:
-    return analytics.geo_grid(store, f, cell)
+def geo_grid(
+    store: StoreDep,
+    f: FiltersQ,
+    cell: float = Query(1.0, ge=0.1, le=10),
+    lat_min: float | None = Query(None, ge=-90, le=90),
+    lat_max: float | None = Query(None, ge=-90, le=90),
+    lon_min: float | None = Query(None, ge=-180, le=180),
+    lon_max: float | None = Query(None, ge=-180, le=180),
+) -> dict:
+    return analytics.geo_grid(store, f, cell, lat_min, lat_max, lon_min, lon_max)
 
 
 @app.get("/api/geo/points", tags=["geo"])
-def geo_points(store: StoreDep, f: FiltersQ, limit: int = Query(1500, ge=1, le=10000)) -> dict:
-    return analytics.geo_points(store, f, limit)
+def geo_points(
+    store: StoreDep,
+    f: FiltersQ,
+    limit: int = Query(1500, ge=1, le=10000),
+    lat_min: float | None = Query(None, ge=-90, le=90),
+    lat_max: float | None = Query(None, ge=-90, le=90),
+    lon_min: float | None = Query(None, ge=-180, le=180),
+    lon_max: float | None = Query(None, ge=-180, le=180),
+) -> dict:
+    return analytics.geo_points(store, f, limit, lat_min, lat_max, lon_min, lon_max)
 
 
 @app.get("/api/events", tags=["events"])

@@ -98,25 +98,37 @@ class NLQEngine:
             intent, score = new, max(score, s)
             why.append(reason)
 
-        rank_dim = re.search(r"\b(?:top|\d+|which|what)\s+(?:\w+\s+){0,2}?(states?|countries|country|hazards?|disaster types?|types? of disasters?|kinds? of disasters?)\b", t)
+        rank_dim = re.search(
+            r"\b(?:top|\d+|which|what)\s+(?:\w+\s+){0,2}?(states?|countries|country|years?|sub-?types?|hazards?|disaster types?|types? of disasters?|kinds? of disasters?)\b",
+            t,
+        )
         if e.having:
             force("GROUP_HAVING", 0.9, "threshold on a grouped count")
         elif e.is_distinct_count:
             force("COUNT_DISTINCT", 0.9, "count of distinct values")
-        elif re.search(r"\b(compare|comparison|versus|vs\.?|difference between)\b", t):
+        elif (
+            re.search(r"\b(compare|comparison|versus|vs\.?|difference between)\b", t)
+            or (e.wants_diff and max(len(e.disaster_types), len(e.states), len(e.countries)) >= 2)
+        ):
             force("COMPARE", 0.85, "comparison keyword")
         elif re.search(r"\b(average|mean|typical)\b", t):
             force("AVG", 0.85, "average keyword")
         elif e.group_by == "month" or re.search(r"\b(season\w*|time of (the )?year|which month|what month)\b", t):
             force("SEASONAL", 0.85, "seasonality / month grouping")
-        elif re.search(r"\b(trend|over the years|over time|year over year|yearly|annual(ly)?|per year|each year|by year)\b", t) or e.group_by == "year":
-            force("TREND", 0.85, "time-series keyword")
         elif rank_dim and re.search(r"\b(most|least|top|highest|lowest|rank\w*|worst|fewest|deadliest|costliest|largest|biggest)\b", t):
             word = rank_dim.group(1)
-            e.group_by = "state" if word.startswith("state") else "country" if word.startswith("countr") else "hazard"
+            e.group_by = (
+                "state" if word.startswith("state")
+                else "country" if word.startswith("countr")
+                else "year" if word.startswith("year")
+                else "subtype" if "sub" in word
+                else "hazard"
+            )
             if e.group_by == "hazard" and not e.order_col and re.search(r"deadl|fatal", t):
                 e.order_col = "fatalities_total"
             force("ORDER_RANK", 0.85, f"ranking of {e.group_by}s")
+        elif re.search(r"\b(trend|over the years|over time|year over year|yearly|annual(ly)?|per year|each year|by year)\b", t) or e.group_by == "year":
+            force("TREND", 0.85, "time-series keyword")
         elif re.search(r"\b(rank\w*|sorted by|order(ed)? by)\b", t):
             force("ORDER_RANK", 0.8, "ranking keyword")
         elif re.search(r"\b(summary|overview|statistics|how big|how many records|what data)\b", t) and not e.disaster_types:
@@ -325,6 +337,12 @@ class NLQEngine:
             log.exception("rule-based SQL failed for %r", text)
             return done(status="error", sql=sql, explanation=f"Query failed: {exc}")
         empty = not res.rows or (len(res.rows) == 1 and res.columns == ["events"] and res.rows[0][0] == 0)
+        if not empty and intent == "COMPARE" and e.wants_diff and "difference" in res.columns:
+            top_period = res.rows[0][0]
+            top_diff = res.rows[0][res.columns.index("difference")]
+            diff_txt = f"{top_diff:,.0f}" if isinstance(top_diff, (int, float)) else str(top_diff)
+            superlative = "smallest" if e.diff_dir == "ASC" else "largest"
+            explanation = f"{explanation} {top_period} had the {superlative} difference ({diff_txt})."
         return done(
             status="empty" if empty else "ok",
             sql=sql,

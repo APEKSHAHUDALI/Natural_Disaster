@@ -194,9 +194,54 @@ def severity_matrix(store: Store, f: Filters) -> dict:
 
 
 # --------------------------------------------------------------------------- geo
-def geo_grid(store: Store, f: Filters, cell_deg: float = 1.0) -> dict:
-    cell = min(max(cell_deg, 0.1), 10.0)
+def _geo_where(
+    f: Filters,
+    lat_min: float | None = None,
+    lat_max: float | None = None,
+    lon_min: float | None = None,
+    lon_max: float | None = None,
+) -> tuple[str, list]:
+    clauses: list[str] = []
+    extra_params: list = []
+    if lat_min is not None:
+        clauses.append("latitude >= ?")
+        extra_params.append(lat_min)
+    if lat_max is not None:
+        clauses.append("latitude <= ?")
+        extra_params.append(lat_max)
+    if lon_min is not None and lon_max is not None:
+        if lon_min <= lon_max:
+            clauses.append("longitude BETWEEN ? AND ?")
+            extra_params += [lon_min, lon_max]
+        else:
+            # Antimeridian wrap (e.g., Pacific Ring of Fire: 95°E .. -125°W)
+            clauses.append("(longitude >= ? OR longitude <= ?)")
+            extra_params += [lon_min, lon_max]
+    elif lon_min is not None:
+        clauses.append("longitude >= ?")
+        extra_params.append(lon_min)
+    elif lon_max is not None:
+        clauses.append("longitude <= ?")
+        extra_params.append(lon_max)
+
     where, params = f.where()
+    if not clauses:
+        return where, params
+    extra_sql = " AND ".join(clauses)
+    return (f"{where} AND {extra_sql}" if where else f"WHERE {extra_sql}"), [*params, *extra_params]
+
+
+def geo_grid(
+    store: Store,
+    f: Filters,
+    cell_deg: float = 1.0,
+    lat_min: float | None = None,
+    lat_max: float | None = None,
+    lon_min: float | None = None,
+    lon_max: float | None = None,
+) -> dict:
+    cell = min(max(cell_deg, 0.1), 10.0)
+    where, params = _geo_where(f, lat_min, lat_max, lon_min, lon_max)
     rows = store.records(
         f"""
         SELECT round(floor(latitude / ?) * ? + ? / 2, 3) AS lat,
@@ -218,16 +263,33 @@ def geo_grid(store: Store, f: Filters, cell_deg: float = 1.0) -> dict:
     return {"cell_deg": cell, "cells": rows}
 
 
-def geo_points(store: Store, f: Filters, limit: int = 2000) -> dict:
-    """Most significant individual events (by severity, then impact) for map markers."""
-    where, params = f.where()
+def geo_points(
+    store: Store,
+    f: Filters,
+    limit: int = 2000,
+    lat_min: float | None = None,
+    lat_max: float | None = None,
+    lon_min: float | None = None,
+    lon_max: float | None = None,
+) -> dict:
+    """Most significant individual events, stratified across active hazards."""
+    where, params = _geo_where(f, lat_min, lat_max, lon_min, lon_max)
     rows = store.records(
         f"""
-        SELECT event_id, disaster_type AS hazard, event_name, latitude AS lat, longitude AS lon,
-               severity_tier, fatalities_total, total_economic_loss_usd AS loss_usd,
-               strftime(start_time_utc AT TIME ZONE 'UTC', '%Y-%m-%d') AS date
-        FROM disasters {where}
-        ORDER BY {TIER_ORDER_SQL} DESC, fatalities_total DESC, total_economic_loss_usd DESC, start_time_utc DESC
+        WITH ranked AS (
+            SELECT event_id, disaster_type AS hazard, event_name, latitude AS lat, longitude AS lon,
+                   severity_tier, fatalities_total, total_economic_loss_usd AS loss_usd,
+                   strftime(start_time_utc AT TIME ZONE 'UTC', '%Y-%m-%d') AS date,
+                   {TIER_ORDER_SQL} AS tier_rank,
+                   row_number() OVER (
+                       PARTITION BY disaster_type
+                       ORDER BY {TIER_ORDER_SQL} DESC, fatalities_total DESC, total_economic_loss_usd DESC, start_time_utc DESC
+                   ) AS rn
+            FROM disasters {where}
+        )
+        SELECT event_id, hazard, event_name, lat, lon, severity_tier, fatalities_total, loss_usd, date
+        FROM ranked
+        ORDER BY rn ASC, tier_rank DESC, fatalities_total DESC, loss_usd DESC
         LIMIT ?
         """,
         [*params, max(1, min(limit, 10000))],

@@ -83,13 +83,15 @@ class Entities:
     agg_col: str | None = None
     order_col: str | None = None
     order_dir: str = "DESC"
+    wants_diff: bool = False
+    diff_dir: str = "DESC"
 
     def count(self) -> int:
         signals = [
             self.disaster_types, self.countries, self.states, self.years or self.year_range or self.year_op,
             self.months, self.severity, self.limit, self.magnitude_op or self.depth_op or self.tsunami_only
             or self.ef_scale, self.fatalities_op or self.loss_op, self.group_by, self.having,
-            self.distinct_target, self.agg_col, self.metric_ops,
+            self.distinct_target, self.agg_col, self.metric_ops, self.wants_diff,
         ]
         return sum(1 for s in signals if s)
 
@@ -249,7 +251,7 @@ class EntityExtractor:
             ("country", r"\b(?:by|per|each|across|which|what)\s+(?:the\s+)?(?:countries|country|nations?)\b|\bcountries\s+(?:where|with|having|that)\b"),
             ("state", r"\b(?:by|per|each|across|which|what)\s+(?:the\s+)?(?:states?|provinces?)\b|\bstates\s+(?:where|with|having|that)\b"),
             ("month", r"\b(?:by|per|each|which|what)\s+(?:the\s+)?months?\b|\bmonthly\b|\bseason\w*\b|\btime of (?:the )?year\b"),
-            ("year", r"\b(?:by|per|each|which|what)\s+(?:the\s+)?years?\b|\byears\s+(?:where|with|having)\b"),
+            ("year", r"\b(?:by|per|each|which|what)\s+(?:the\s+)?years?\b|\byears\s+(?:where|with|having)\b|\b(?:annual|annually|yearly|year[- ]over[- ]year|over the years|over time)\b"),
             ("severity", r"\b(?:by|per|each)\s+(?:the\s+)?(?:severity|tiers?)\b"),
             ("source", r"\b(?:by|per|each)\s+(?:the\s+)?(?:data\s+)?sources?\b"),
             ("subtype", r"\b(?:by|per|each)\s+(?:the\s+)?sub-?types?\b"),
@@ -259,6 +261,14 @@ class EntityExtractor:
             if re.search(pat, t):
                 e.group_by = key
                 break
+
+        if re.search(r"\b(difference|gap|disparity|spread)\b", t):
+            if re.search(r"\b(smallest|lowest|min(?:imum)?|least|narrowest|closest)\b", t):
+                e.wants_diff = True
+                e.diff_dir = "ASC"
+            elif re.search(r"\b(largest|biggest|greatest|highest|widest|max(?:imum)?|most)\b", t):
+                e.wants_diff = True
+                e.diff_dir = "DESC"
 
         # 11. HAVING: "states with more than 500 tornadoes", "countries with at least 3 hazard types".
         if m := re.search(
@@ -330,6 +340,6 @@ class EntityExtractor:
             if re.search(pat, t):
                 e.order_col = col
                 break
-        if e.order_col == "magnitude" and e.disaster_types and e.disaster_types != ["EARTHQUAKE"]:
+        if e.order_col == "magnitude" and (e.wants_diff or (e.disaster_types and e.disaster_types != ["EARTHQUAKE"])):
             e.order_col = None
         return e

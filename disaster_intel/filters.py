@@ -75,10 +75,12 @@ class Filters(BaseModel):
             clauses.append(
                 f"(contains(lower(coalesce({p}event_name, '')), ?)"
                 f" OR contains(lower(coalesce({p}location_desc, '')), ?)"
+                f" OR contains(lower(coalesce({p}country_name, '')), ?)"
+                f" OR contains(lower(coalesce({p}state_province, '')), ?)"
                 f" OR contains(lower({p}event_id), ?))"
             )
             needle = self.q.strip().lower()
-            params += [needle, needle, needle]
+            params += [needle, needle, needle, needle, needle]
         return ("WHERE " + " AND ".join(clauses)) if clauses else "", params
 
     def and_where(self, extra: str, alias: str = "") -> tuple[str, list]:
