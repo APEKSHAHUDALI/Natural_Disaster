@@ -24,6 +24,27 @@ def test_us_pronoun_is_not_a_country(ex):
     assert e.countries == [] and e.states == ["Texas"] and e.disaster_types == ["FLOOD"]
 
 
+def test_us_and_uk_country_aliases(ex):
+    e1 = ex.extract("Number of wildfires in india and in US")
+    assert "USA" in e1.countries and e1.disaster_types == ["WILDFIRE"]
+    e2 = ex.extract("How many wildfires in the us?")
+    assert e2.countries == ["USA"]
+    e3 = ex.extract("How many floods in UK?")
+    assert e3.unknown_countries == ["GBR"]
+
+
+def test_cascade_window_variants(ex):
+    for q in (
+        "Wildfires followed by floods within 7 days",
+        "Wildfires followed by floods within 7-days",
+        "Wildfires followed by floods within 7 das",
+        "Wildfires followed by floods within seven days",
+        "Wildfires followed by floods within a week",
+    ):
+        e = ex.extract(q)
+        assert e.cascade == ("WILDFIRE", "FLOOD") and e.window_days == 7, (q, e)
+
+
 def test_south_america_is_not_usa(ex):
     assert ex.extract("earthquakes in South America").countries == []
 
@@ -102,7 +123,8 @@ def test_guard_adds_limit_but_keeps_aggregates():
         ("Which month has the most tornadoes?", "ok", lambda r: r["intent"] == "SEASONAL"),
         ("Floods in France", "no_data", lambda r: "France" in r["explanation"]),
         ("How many floods in Japan?", "no_data", lambda r: "Japan" in r["explanation"]),
-        ("Wildfires in California", "no_data", lambda r: "wildfire" in r["explanation"]),
+        ("Volcanoes in California", "no_data", lambda r: "volcan" in r["explanation"]),
+        ("How many wildfires in California?", "no_data", lambda r: "California" in r["explanation"]),
         ("What's the GDP of Texas?", "unsupported", lambda r: True),
         ("What is the weather forecast for tomorrow?", "out_of_scope", lambda r: True),
         ("DROP TABLE disasters", "rejected", lambda r: r["sql"] is None),
@@ -140,3 +162,53 @@ def test_chart_suggestions():
     assert suggest_chart(["state", "events"], [["TX", 3], ["OK", 2]])["type"] == "bar"
     assert suggest_chart(["event_id", "latitude", "longitude"], [["a", 1.0, 2.0]])["type"] == "map"
     assert suggest_chart([], []) is None
+
+
+def test_real_lakehouse_wildfire_nlq(real_store):
+    real_engine = NLQEngine(real_store)
+    r = real_engine.ask("How many wildfires in California?", mode="rules")
+    assert r["status"] == "ok" and r["rows"][0][0] > 500
+    top = real_engine.ask("Top 5 wildfires by acres burned", mode="rules")
+    assert top["status"] == "ok" and len(top["rows"]) == 5
+    cascade_state = real_engine.ask(
+        "Find all wildfires followed by floods within 55 km and 365 days, grouped by state.", mode="rules"
+    )
+    assert cascade_state["status"] == "ok" and cascade_state["intent"] == "CASCADE"
+    assert cascade_state["columns"][:4] == ["state", "wildfires_followed", "subsequent_floods", "cascade_pairs"]
+    assert cascade_state["row_count"] > 10
+    cascade_rev = real_engine.ask(
+        "wildfires preceded by severe storms within 80 km and 7 days, grouped by state", mode="rules"
+    )
+    assert cascade_rev["status"] == "ok" and cascade_rev["intent"] == "CASCADE"
+    assert cascade_rev["columns"][1:3] == ["severe_storms_followed", "subsequent_wildfires"]
+    co = real_engine.ask(
+        "Identify states where wildfire, flood and severe storm events occurred within the same year.", mode="rules"
+    )
+    assert co["status"] == "ok" and co["intent"] == "CO_OCCURRENCE"
+    assert co["columns"][:2] == ["state", "matching_years"]
+    assert all(r[5] > 0 and r[6] > 0 and r[7] > 0 for r in co["rows"])
+    # Global non-US multi-hazard queries
+    for q_global in (
+        "How many floods in India?",
+        "How many landslides in India?",
+        "How many tornadoes in Canada?",
+        "How many hail events in Canada?",
+    ):
+        rg = real_engine.ask(q_global, mode="rules")
+        assert rg["status"] == "ok" and rg["rows"][0][0] > 0, (q_global, rg)
+    # Multi-country & US alias queries
+    multi = real_engine.ask("Number of wildfires in india and in US", mode="rules")
+    assert multi["status"] == "ok" and multi["columns"][0] == "country"
+    by_country = {row[0]: row[1] for row in multi["rows"]}
+    assert by_country["India"] == 9 and by_country["United States"] > 9000
+    us_only = real_engine.ask("How many wildfires in US?", mode="rules")
+    assert us_only["status"] == "ok" and us_only["rows"][0][0] == by_country["United States"]
+    uk = real_engine.ask("How many floods in UK?", mode="rules")
+    assert uk["status"] == "no_data" and "United Kingdom" in uk["explanation"]
+    wf_risk = real_engine.ask("Wildfires with fire weather risk score above 75", mode="rules")
+    assert wf_risk["status"] == "ok" and wf_risk["intent"] == "FILTER"
+    assert "fire_weather_risk_score" in wf_risk["columns"]
+    wf_acres = real_engine.ask("Wildfires with more than 100,000 acres burned", mode="rules")
+    assert wf_acres["status"] == "ok" and all(row[wf_acres["columns"].index("acres_burned")] > 100_000 for row in wf_acres["rows"])
+    multi_sum = real_engine.ask("Total economic loss from wildfires in California and Texas", mode="rules")
+    assert multi_sum["status"] == "ok" and multi_sum["columns"][:2] == ["state", "events"] and len(multi_sum["rows"]) == 2

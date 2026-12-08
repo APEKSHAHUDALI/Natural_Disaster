@@ -10,9 +10,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-HazardType = Literal["EARTHQUAKE", "FLOOD", "TORNADO", "SEVERE_STORM", "HAIL", "LANDSLIDE"]
+HazardType = Literal["EARTHQUAKE", "FLOOD", "TORNADO", "SEVERE_STORM", "HAIL", "LANDSLIDE", "WILDFIRE"]
 SeverityTier = Literal["MINOR", "MODERATE", "SEVERE", "CATASTROPHIC"]
-HAZARDS: tuple[str, ...] = ("SEVERE_STORM", "HAIL", "FLOOD", "EARTHQUAKE", "TORNADO", "LANDSLIDE")
+HAZARDS: tuple[str, ...] = ("SEVERE_STORM", "HAIL", "FLOOD", "EARTHQUAKE", "TORNADO", "WILDFIRE", "LANDSLIDE")
 TIERS: tuple[str, ...] = ("MINOR", "MODERATE", "SEVERE", "CATASTROPHIC")
 
 

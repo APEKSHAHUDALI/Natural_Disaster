@@ -38,6 +38,7 @@ EXAMPLES = [
     "Which month has the most tornadoes?",
     "EF3+ tornadoes since 2021",
     "Total property damage from floods in Louisiana",
+    "Wildfires followed by floods within 55 km and 365 days, grouped by state",
 ]
 
 
@@ -102,7 +103,11 @@ class NLQEngine:
             r"\b(?:top|\d+|which|what)\s+(?:\w+\s+){0,2}?(states?|countries|country|years?|sub-?types?|hazards?|disaster types?|types? of disasters?|kinds? of disasters?)\b",
             t,
         )
-        if e.having:
+        if e.cascade:
+            force("CASCADE", 0.95, "spatio-temporal hazard cascade")
+        elif e.co_occur:
+            force("CO_OCCURRENCE", 0.95, "multi-hazard co-occurrence")
+        elif e.having:
             force("GROUP_HAVING", 0.9, "threshold on a grouped count")
         elif e.is_distinct_count:
             force("COUNT_DISTINCT", 0.9, "count of distinct values")
@@ -158,6 +163,10 @@ class NLQEngine:
             or any(c in ("hail_size_inches", "wind_speed_gust_knots") for c, _, _ in e.metric_ops)
         ):
             force("JOIN_STORM", 0.8, "storm metric")
+        if intent == "CASCADE" and not e.cascade:
+            force("TOP_N" if e.limit else "FILTER", 0.7, "not a hazard cascade")
+        if intent == "CO_OCCURRENCE" and not (e.co_occur and len(e.disaster_types) >= 2):
+            force("GROUP_BY" if e.group_by else "FILTER", 0.7, "not a multi-hazard co-occurrence")
         if intent == "COMPARE" and not why and max(len(e.disaster_types), len(e.states), len(e.countries)) < 2:
             force("FILTER", 0.6, "no second item to compare")
         if intent == "UNCLEAR" and (e.disaster_types or e.states or e.countries) and e.count() >= 1:
@@ -195,15 +204,16 @@ class NLQEngine:
             haz = ", ".join(e.unsupported_hazards)
             return (
                 f"This lakehouse does not contain {haz}.",
-                "Covered hazards: earthquakes (USGS, worldwide, M5.0+) and floods, tornadoes, severe storms, hail and "
-                "landslides (NOAA Storm Events, United States).",
+                "Covered hazards: earthquakes (USGS), floods (NOAA/GDACS/DFO), severe storms "
+                "(NOAA/GDACS), wildfires (NIFC/NOAA/GDACS), landslides (NOAA/NASA GLC), "
+                "tornadoes (NOAA/NTP Canada), and hail (NOAA US/Canadian Hail DB).",
             )
         if e.unknown_countries:
             iso = e.unknown_countries[0]
             name = iso3_to_name(iso) or iso
             return (
                 f"{name} is not represented in the available records, so a reliable answer for it cannot be given.",
-                "Earthquakes cover 130 countries and territories; all other hazards cover the United States only.",
+                f"Records cover {len(self.country_names)} countries and territories across all tracked hazards.",
             )
         for iso in e.countries:
             have = self._country_hazards.get(iso, set())
@@ -212,8 +222,7 @@ class NLQEngine:
                 name = self.country_names.get(iso, iso)
                 return (
                     f"{name} has no {', '.join(_hazard_label(m) for m in missing)} records in this dataset.",
-                    f"Available for {name}: {', '.join(_hazard_label(h) for h in sorted(have)) or 'nothing'}. "
-                    "Non-seismic hazards come from NOAA and cover the United States only.",
+                    f"Available for {name}: {', '.join(_hazard_label(h) for h in sorted(have)) or 'nothing'}.",
                 )
         for state in e.states:
             have = self._state_hazards.get(state, set())
@@ -225,8 +234,7 @@ class NLQEngine:
                 )
         return None, None
 
-    @staticmethod
-    def _caveats(e: Entities, sql: str) -> list[str]:
+    def _caveats(self, e: Entities, sql: str) -> list[str]:
         notes = []
         s = sql.lower()
         quake = "earthquake" in s or e.disaster_types == ["EARTHQUAKE"] or not e.disaster_types
@@ -234,8 +242,8 @@ class NLQEngine:
             notes.append("USGS earthquake records carry no loss or casualty data, so those figures read as zero.")
         if "tsunami_flag" in s:
             notes.append("tsunami_flag marks USGS tsunami messaging for an oceanic event, not a confirmed tsunami.")
-        if e.countries and any(c != "USA" for c in e.countries) and not e.disaster_types:
-            notes.append("Outside the United States the dataset contains earthquakes only.")
+        if e.countries and any(c != "USA" and self._country_hazards.get(c) == {"EARTHQUAKE"} for c in e.countries) and not e.disaster_types:
+            notes.append("For the selected country, this dataset contains earthquakes only.")
         return notes
 
     # ------------------------------------------------------------------ public

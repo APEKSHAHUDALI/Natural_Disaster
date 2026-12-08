@@ -29,7 +29,7 @@ def monkeypatch_module():
         "/api/timeseries?grain=month&metric=loss", "/api/breakdown?dim=state&metric=fatalities",
         "/api/seasonality", "/api/severity-matrix", "/api/geo/grid?cell=2", "/api/geo/points",
         "/api/events?sort=total_economic_loss_usd&order=asc", "/api/events/NOAA-2", "/api/profiles/seismic",
-        "/api/profiles/storm", "/api/quality", "/api/schema", "/api/schema/storms/sample", "/api/ask/capabilities",
+        "/api/profiles/storm", "/api/profiles/wildfire", "/api/quality", "/api/schema", "/api/schema/storms/sample", "/api/ask/capabilities",
     ],
 )
 def test_get_endpoints(client, url):
@@ -39,7 +39,7 @@ def test_get_endpoints(client, url):
 
 
 def test_validation_errors(client):
-    assert client.get("/api/kpis?hazards=WILDFIRE").status_code == 422
+    assert client.get("/api/kpis?hazards=VOLCANO").status_code == 422
     assert client.get("/api/breakdown?dim=password").status_code == 422
     assert client.get("/api/events/does-not-exist").status_code == 404
     assert client.get("/api/schema/sqlite_master/sample").status_code == 404
@@ -84,6 +84,7 @@ def test_rate_limit(client):
         limiter(Req())
 
 
-def test_spa_fallback_without_build(client):
+def test_spa_fallback_without_build(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(api_module, "_dist", tmp_path / "missing_dist")
     r = client.get("/explore")
     assert r.status_code == 503 and "Frontend not built" in r.json()["detail"]

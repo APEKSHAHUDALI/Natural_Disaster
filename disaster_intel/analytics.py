@@ -333,8 +333,13 @@ def event_detail(store: Store, event_id: str) -> dict | None:
     if not core:
         return None
     ev = core[0]
-    detail: dict = {"event": ev, "earthquake": None, "storm": None, "weather": None}
-    for key, table in (("earthquake", "earthquake_metrics"), ("storm", "storm_metrics"), ("weather", "weather_observations")):
+    detail: dict = {"event": ev, "earthquake": None, "storm": None, "wildfire": None, "weather": None}
+    for key, table in (
+        ("earthquake", "earthquake_metrics"),
+        ("storm", "storm_metrics"),
+        ("wildfire", "wildfire_metrics"),
+        ("weather", "weather_observations"),
+    ):
         rows = store.records(f"SELECT * EXCLUDE (event_id) FROM {table} WHERE event_id = ?", [event_id])
         detail[key] = rows[0] if rows else None
     # Spatio-temporal neighbours: other events within 150 km and +/- 3 days.
@@ -471,3 +476,199 @@ def storm_profile(store: Store, f: Filters) -> dict:
             if "fatalities" in r:
                 r["fatalities"] = _num(r["fatalities"])
     return {"ef_scale": ef, "hail_sizes": hail, "wind_gusts": wind, "flood_causes": flood}
+
+
+def wildfire_profile(store: Store, f: Filters) -> dict:
+    """Wildfire metrics, ERA5 fire-weather risk tiers, and cross-hazard cascade correlations."""
+    wf_f = f.model_copy(update={"hazards": ["WILDFIRE"]})
+    where, params = wf_f.where("d")
+    base = f"FROM disasters d JOIN wildfire_metrics w USING (event_id) LEFT JOIN weather_observations wo USING (event_id) {where}"
+
+    stats = store.records(
+        f"""
+        SELECT COUNT(*) AS n,
+               COALESCE(SUM(w.acres_burned), 0) AS total_acres,
+               ROUND(AVG(w.acres_burned), 1) AS mean_acres,
+               COALESCE(MAX(w.acres_burned), 0) AS max_acres,
+               COALESCE(SUM(w.estimated_cost_usd), 0) AS total_cost_usd,
+               COALESCE(SUM(d.total_economic_loss_usd), 0) AS total_loss_usd,
+               COALESCE(SUM(d.fatalities_total), 0) AS fatalities,
+               COUNT(*) FILTER (WHERE w.fire_cause = 'Natural') AS natural_count,
+               COUNT(*) FILTER (WHERE w.fire_cause = 'Human') AS human_count,
+               COUNT(wo.event_id) AS weather_matched,
+               ROUND(AVG(w.fire_weather_risk_score), 1) AS mean_risk_score,
+               COUNT(*) FILTER (WHERE w.risk_tier IN ('HIGH', 'EXTREME')) AS high_extreme_risk
+        {base}
+        """,
+        params,
+    )[0]
+
+    causes = store.records(
+        f"""
+        SELECT COALESCE(w.fire_cause, 'Unknown') AS cause,
+               COUNT(*) AS events,
+               COALESCE(SUM(w.acres_burned), 0) AS acres,
+               COALESCE(SUM(d.total_economic_loss_usd), 0) AS loss_usd,
+               COALESCE(SUM(d.fatalities_total), 0) AS fatalities
+        {base}
+        GROUP BY 1 ORDER BY 2 DESC
+        """,
+        params,
+    )
+
+    risk_tiers = store.records(
+        f"""
+        SELECT COALESCE(w.risk_tier, 'UNSCORED') AS tier,
+               COUNT(*) AS events,
+               ROUND(AVG(w.acres_burned), 1) AS mean_acres,
+               ROUND(AVG(wo.temp_max_c), 1) AS mean_temp_c,
+               ROUND(AVG(wo.relative_humidity_min_pct), 1) AS mean_rh_min,
+               ROUND(AVG(wo.wind_gust_max_kmh), 1) AS mean_wind_gust_kmh
+        {base}
+        GROUP BY 1
+        ORDER BY list_position(['LOW', 'MODERATE', 'HIGH', 'EXTREME', 'UNSCORED'], COALESCE(w.risk_tier, 'UNSCORED'))
+        """,
+        params,
+    )
+
+    fuel_models = store.records(
+        f"""
+        SELECT COALESCE(w.fuel_model, 'Unspecified') AS fuel,
+               COUNT(*) AS events,
+               COALESCE(SUM(w.acres_burned), 0) AS acres
+        {base}
+        WHERE w.fuel_model IS NOT NULL
+        GROUP BY 1 ORDER BY 3 DESC LIMIT 10
+        """ if not where else f"""
+        SELECT COALESCE(w.fuel_model, 'Unspecified') AS fuel,
+               COUNT(*) AS events,
+               COALESCE(SUM(w.acres_burned), 0) AS acres
+        {base} AND w.fuel_model IS NOT NULL
+        GROUP BY 1 ORDER BY 3 DESC LIMIT 10
+        """,
+        params,
+    )
+
+    largest = store.records(
+        f"""
+        SELECT d.event_id, d.event_name, d.state_province AS state,
+               strftime(d.start_time_utc AT TIME ZONE 'UTC', '%Y-%m-%d') AS date,
+               w.acres_burned, w.fire_cause, w.fire_weather_risk_score AS risk_score, w.risk_tier,
+               d.fatalities_total AS fatalities, d.total_economic_loss_usd AS loss_usd
+        {base}
+        ORDER BY COALESCE(w.acres_burned, 0) DESC, d.total_economic_loss_usd DESC, d.start_time_utc DESC
+        LIMIT 15
+        """,
+        params,
+    )
+
+    # Cross-hazard correlations (US-scoped using active non-hazard filters).
+    all_f = f.model_copy(update={"hazards": []})
+    c_where, c_params = all_f.and_where("country_iso3 = 'USA'")
+
+    # 1) State-level multi-hazard co-occurrence: Wildfire vs Severe Storm, Flood, Landslide.
+    state_corr = store.records(
+        f"""
+        SELECT state_province AS state,
+               COUNT(*) FILTER (WHERE disaster_type = 'WILDFIRE') AS wildfires,
+               COUNT(*) FILTER (WHERE disaster_type = 'SEVERE_STORM') AS severe_storms,
+               COUNT(*) FILTER (WHERE disaster_type = 'FLOOD') AS floods,
+               COUNT(*) FILTER (WHERE disaster_type = 'LANDSLIDE') AS landslides,
+               COUNT(*) FILTER (WHERE disaster_type = 'EARTHQUAKE') AS earthquakes
+        FROM disasters {c_where} AND state_province IS NOT NULL
+        GROUP BY 1
+        HAVING wildfires > 0
+        ORDER BY wildfires DESC
+        LIMIT 12
+        """,
+        c_params,
+    )
+
+    # 2) Post-wildfire flood/landslide cascade (1..365 days after fire, within ~0.5 deg ~55 km).
+    post_fire = store.records(
+        f"""
+        WITH scoped AS (
+            SELECT event_id, disaster_type, event_name, state_province, latitude, longitude, start_time_utc, severity_tier
+            FROM disasters {c_where}
+        ),
+        wf AS (SELECT * FROM scoped WHERE disaster_type = 'WILDFIRE'),
+        sec AS (SELECT * FROM scoped WHERE disaster_type IN ('FLOOD', 'LANDSLIDE'))
+        SELECT sec.disaster_type AS secondary_hazard,
+               COUNT(DISTINCT sec.event_id) AS events,
+               COUNT(DISTINCT wf.event_id) AS linked_wildfires
+        FROM wf
+        JOIN sec
+          ON sec.state_province = wf.state_province
+         AND sec.start_time_utc > wf.start_time_utc
+         AND sec.start_time_utc <= wf.start_time_utc + INTERVAL 365 DAY
+         AND abs(sec.latitude - wf.latitude) <= 0.5
+         AND abs(sec.longitude - wf.longitude) <= 0.5
+        GROUP BY 1 ORDER BY 2 DESC
+        """,
+        c_params,
+    )
+
+    # 3) Storm-to-wildfire trigger window (SEVERE_STORM 0..7 days before WILDFIRE within ~0.75 deg ~80 km).
+    storm_trigger = store.records(
+        f"""
+        WITH scoped AS (
+            SELECT event_id, disaster_type, state_province, latitude, longitude, start_time_utc
+            FROM disasters {c_where}
+        ),
+        wf AS (
+            SELECT s.*, w.fire_cause
+            FROM scoped s JOIN wildfire_metrics w USING (event_id)
+            WHERE s.disaster_type = 'WILDFIRE'
+        ),
+        st AS (SELECT * FROM scoped WHERE disaster_type IN ('SEVERE_STORM', 'TORNADO'))
+        SELECT COALESCE(wf.fire_cause, 'Unknown') AS fire_cause,
+               COUNT(DISTINCT wf.event_id) AS wildfires_preceded_by_storm
+        FROM wf
+        JOIN st
+          ON st.state_province = wf.state_province
+         AND st.start_time_utc >= wf.start_time_utc - INTERVAL 7 DAY
+         AND st.start_time_utc <= wf.start_time_utc
+         AND abs(st.latitude - wf.latitude) <= 0.75
+         AND abs(st.longitude - wf.longitude) <= 0.75
+        GROUP BY 1 ORDER BY 2 DESC
+        """,
+        c_params,
+    )
+
+    # 4) Monthly wildfire risk & occurrence cadence.
+    monthly = store.records(
+        f"""
+        SELECT d.month,
+               COUNT(*) AS events,
+               COALESCE(SUM(w.acres_burned), 0) AS acres,
+               ROUND(AVG(w.fire_weather_risk_score), 1) AS mean_risk_score
+        {base}
+        GROUP BY 1 ORDER BY 1
+        """,
+        params,
+    )
+
+    for r in causes:
+        r["acres"] = _num(r["acres"])
+        r["loss_usd"] = _num(r["loss_usd"])
+        r["fatalities"] = _num(r["fatalities"])
+    for r in fuel_models:
+        r["acres"] = _num(r["acres"])
+    for r in largest:
+        r["acres_burned"] = _num(r["acres_burned"])
+        r["loss_usd"] = _num(r["loss_usd"])
+        r["fatalities"] = _num(r["fatalities"])
+
+    return {
+        "stats": {k: _num(v) for k, v in stats.items()},
+        "causes": causes,
+        "risk_tiers": risk_tiers,
+        "fuel_models": fuel_models,
+        "largest": largest,
+        "monthly": monthly,
+        "correlations": {
+            "state_cooccurrence": state_corr,
+            "post_fire_cascades": post_fire,
+            "storm_preceded": storm_trigger,
+        },
+    }

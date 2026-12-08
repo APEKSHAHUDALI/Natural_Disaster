@@ -21,6 +21,7 @@ import type {
   StormProfileResponse,
   TableSampleResponse,
   TimeseriesResponse,
+  WildfireProfileResponse,
 } from "../types/api";
 
 export function buildFilterParams(
@@ -160,6 +161,8 @@ export const api = {
     getJson<SeismicProfileResponse>(`/api/profiles/seismic?${buildFilterParams(filters)}`, signal),
   stormProfile: (filters: GlobalFilters, signal?: AbortSignal) =>
     getJson<StormProfileResponse>(`/api/profiles/storm?${buildFilterParams(filters)}`, signal),
+  wildfireProfile: (filters: GlobalFilters, signal?: AbortSignal) =>
+    getJson<WildfireProfileResponse>(`/api/profiles/wildfire?${buildFilterParams(filters)}`, signal),
   quality: (signal?: AbortSignal) => getJson<QualityResponse>("/api/quality", signal),
   schema: (signal?: AbortSignal) => getJson<SchemaResponse>("/api/schema", signal),
   tableSample: (table: string, limit = 25, signal?: AbortSignal) =>

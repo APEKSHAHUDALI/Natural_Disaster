@@ -13,11 +13,12 @@ DISASTER_SYNONYMS: dict[str, str] = {
     "hail": "HAIL", "hailstorm": "HAIL", "hailstone": "HAIL", "hail storm": "HAIL",
     "landslide": "LANDSLIDE", "mudslide": "LANDSLIDE", "debris flow": "LANDSLIDE",
     "rockslide": "LANDSLIDE", "land slide": "LANDSLIDE", "rockfall": "LANDSLIDE", "mud flow": "LANDSLIDE",
+    "wildfire": "WILDFIRE", "wild fire": "WILDFIRE", "bushfire": "WILDFIRE",
+    "forest fire": "WILDFIRE", "brush fire": "WILDFIRE", "wildland fire": "WILDFIRE",
 }
 
 # Hazards that exist in the world but not in this dataset — answered honestly.
 UNSUPPORTED_HAZARDS: dict[str, str] = {
-    "wildfire": "wildfires", "wild fire": "wildfires", "bushfire": "wildfires", "forest fire": "wildfires",
     "hurricane": "hurricanes / tropical cyclones", "typhoon": "hurricanes / tropical cyclones",
     "cyclone": "hurricanes / tropical cyclones", "tropical storm": "hurricanes / tropical cyclones",
     "volcano": "volcanic eruptions", "volcanic": "volcanic eruptions", "eruption": "volcanic eruptions",
@@ -56,11 +57,11 @@ MONTHS: dict[str, int] = {
     "oct": 10, "nov": 11, "dec": 12,
 }
 
-# Extra country aliases on top of names found in the data. Deliberately excludes
-# "us" (matches "tell us") — the US is matched via "usa", "u.s.", "united states", "america".
+# Extra country aliases on top of names found in the data. "us"/"uk" are also
+# resolved contextually in entities.py so "tell us" never matches the US.
 COUNTRY_ALIASES: dict[str, str] = {
     "usa": "USA", "u.s.": "USA", "u.s.a.": "USA", "united states": "USA", "america": "USA",
-    "american": "USA", "uk": "GBR", "britain": "GBR", "england": "GBR",
+    "american": "USA", "uk": "GBR", "u.k.": "GBR", "britain": "GBR", "england": "GBR",
     "indian": "IND", "indonesian": "IDN", "japanese": "JPN", "chinese": "CHN", "mexican": "MEX",
     "chilean": "CHL", "peruvian": "PER", "filipino": "PHL", "philippine": "PHL",
     "turkish": "TUR", "iranian": "IRN", "greek": "GRC", "italian": "ITA", "russian": "RUS",
@@ -159,5 +160,11 @@ INTENT_TEMPLATES: dict[str, list[str]] = {
     "SUBTYPE": [
         "show disaster subtypes", "what subtypes exist", "break down by subtype",
         "what are the sub types of floods",
+    ],
+    "CASCADE": [
+        "wildfires followed by floods within 55 km and 365 days",
+        "find disasters followed by another hazard within distance and days",
+        "landslides after wildfires within 50 km and 180 days grouped by state",
+        "wildfires preceded by severe storms within 80 km and 7 days",
     ],
 }

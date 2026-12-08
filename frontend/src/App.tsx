@@ -39,7 +39,7 @@ const VIEW_HEADERS: Record<ViewId, { title: string; subtitle: string }> = {
   },
   profiles: {
     title: "Hazard Profiles",
-    subtitle: "USGS Gutenberg-Richter seismic analysis & NOAA severe weather telemetry",
+    subtitle: "USGS seismic, NOAA severe weather & NIFC/ERA5 wildfire risk & cascade telemetry",
   },
   nlq: {
     title: "NLQ & SQL Console",
@@ -96,7 +96,7 @@ export function App() {
           <div className="topbar-actions">
             {meta && (
               <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                {meta.year_min}–{meta.year_max} · USGS &amp; NOAA NCEI
+                {meta.year_min}–{meta.year_max} · USGS · NOAA · NIFC · GDACS · NASA
               </span>
             )}
           </div>

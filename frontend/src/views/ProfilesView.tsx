@@ -1,8 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { EChart } from "../components/EChart";
 import { api } from "../api/client";
-import type { GlobalFilters, SeismicProfileResponse, StormProfileResponse } from "../types/api";
-import { formatCompact, formatNumber, formatUsd } from "../utils/format";
+import type {
+  GlobalFilters,
+  SeismicProfileResponse,
+  StormProfileResponse,
+  WildfireProfileResponse,
+} from "../types/api";
+import { MONTH_LABELS, formatCompact, formatNumber, formatUsd, hazardLabel } from "../utils/format";
 
 interface ProfilesViewProps {
   filters: GlobalFilters;
@@ -11,31 +16,39 @@ interface ProfilesViewProps {
 }
 
 export function ProfilesView({ filters, theme, onSelectEvent }: ProfilesViewProps) {
-  const [tab, setTab] = useState<"seismic" | "storm">("seismic");
+  const [tab, setTab] = useState<"seismic" | "storm" | "wildfire">("seismic");
   const [floodMetric, setFloodMetric] = useState<"events" | "loss_usd">("events");
   const [seismic, setSeismic] = useState<SeismicProfileResponse | null>(null);
   const [storm, setStorm] = useState<StormProfileResponse | null>(null);
+  const [wildfire, setWildfire] = useState<WildfireProfileResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (filters.hazards.length === 0) return;
     const hasQuake = filters.hazards.includes("EARTHQUAKE");
+    const hasWildfire = filters.hazards.includes("WILDFIRE");
     const hasStorm = filters.hazards.some((h) =>
       h === "TORNADO" || h === "SEVERE_STORM" || h === "HAIL" || h === "FLOOD",
     );
-    if (hasStorm && !hasQuake) setTab("storm");
-    else if (hasQuake && !hasStorm) setTab("seismic");
+    if (hasWildfire && !hasQuake && !hasStorm) setTab("wildfire");
+    else if (hasStorm && !hasQuake && !hasWildfire) setTab("storm");
+    else if (hasQuake && !hasStorm && !hasWildfire) setTab("seismic");
   }, [filters.hazards]);
 
   useEffect(() => {
     const ac = new AbortController();
     setLoading(true);
     setError(null);
-    Promise.all([api.seismicProfile(filters, ac.signal), api.stormProfile(filters, ac.signal)])
-      .then(([eq, st]) => {
+    Promise.all([
+      api.seismicProfile(filters, ac.signal),
+      api.stormProfile(filters, ac.signal),
+      api.wildfireProfile(filters, ac.signal),
+    ])
+      .then(([eq, st, wf]) => {
         setSeismic(eq);
         setStorm(st);
+        setWildfire(wf);
       })
       .catch((err) => {
         if (!ac.signal.aborted) setError(err instanceof Error ? err.message : String(err));
@@ -298,17 +311,136 @@ export function ProfilesView({ filters, theme, onSelectEvent }: ProfilesViewProp
     };
   }, [storm, gridLineColor]);
 
+  const wfMonthlyOption = useMemo(() => {
+    const rows = wildfire?.monthly ?? [];
+    return {
+      tooltip: { trigger: "axis" },
+      legend: { top: 0, textStyle: { fontSize: 11 } },
+      grid: { left: 54, right: 56, top: 36, bottom: 28 },
+      xAxis: {
+        type: "category",
+        data: rows.map((r) => MONTH_LABELS[r.month - 1] ?? String(r.month)),
+        axisLabel: { fontSize: 11 },
+      },
+      yAxis: [
+        {
+          type: "value",
+          name: "Wildfires",
+          axisLabel: { fontSize: 11, formatter: (v: number) => formatCompact(v) },
+          splitLine: { lineStyle: { color: gridLineColor } },
+        },
+        {
+          type: "value",
+          name: "Risk Score",
+          min: 0,
+          max: 100,
+          axisLabel: { fontSize: 11 },
+          splitLine: { show: false },
+        },
+      ],
+      series: [
+        {
+          name: "Wildfire events",
+          type: "bar",
+          itemStyle: { color: "#FF2E63", borderRadius: [3, 3, 0, 0] },
+          data: rows.map((r) => r.events),
+        },
+        {
+          name: "Mean ERA5 risk (0–100)",
+          type: "line",
+          yAxisIndex: 1,
+          smooth: 0.25,
+          itemStyle: { color: "#FFC043" },
+          lineStyle: { width: 2.5 },
+          data: rows.map((r) => r.mean_risk_score),
+        },
+      ],
+    };
+  }, [wildfire, gridLineColor]);
+
+  const wfRiskTierOption = useMemo(() => {
+    const rows = (wildfire?.risk_tiers ?? []).filter((r) => r.tier !== "UNSCORED");
+    const colorMap: Record<string, string> = {
+      LOW: "#8E8E93",
+      MODERATE: "#276EF1",
+      HIGH: "#FFC043",
+      EXTREME: "#FF2E63",
+    };
+    return {
+      tooltip: { trigger: "axis" },
+      legend: { top: 0, textStyle: { fontSize: 11 } },
+      grid: { left: 56, right: 56, top: 36, bottom: 28 },
+      xAxis: { type: "category", data: rows.map((r) => r.tier), axisLabel: { fontSize: 11 } },
+      yAxis: [
+        {
+          type: "value",
+          name: "Wildfires",
+          axisLabel: { fontSize: 11, formatter: (v: number) => formatCompact(v) },
+          splitLine: { lineStyle: { color: gridLineColor } },
+        },
+        {
+          type: "value",
+          name: "Mean Acres",
+          axisLabel: { fontSize: 11, formatter: (v: number) => formatCompact(v) },
+          splitLine: { show: false },
+        },
+      ],
+      series: [
+        {
+          name: "Scored wildfires",
+          type: "bar",
+          data: rows.map((r) => ({
+            value: r.events,
+            itemStyle: { color: colorMap[r.tier] ?? "#276EF1", borderRadius: [3, 3, 0, 0] },
+          })),
+        },
+        {
+          name: "Mean acres burned",
+          type: "line",
+          yAxisIndex: 1,
+          itemStyle: { color: "#FF7D3B" },
+          lineStyle: { width: 2.5 },
+          data: rows.map((r) => r.mean_acres ?? 0),
+        },
+      ],
+    };
+  }, [wildfire, gridLineColor]);
+
   return (
     <div className="content">
       {error && <div className="alert-banner danger">{error}</div>}
 
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
-        <div className="segmented">
-          <button type="button" className={tab === "seismic" ? "active" : ""} onClick={() => setTab("seismic")}>
+        <div className="segmented" role="tablist" aria-label="Hazard profile tabs">
+          <button
+            type="button"
+            id="tab-seismic"
+            role="tab"
+            aria-selected={tab === "seismic"}
+            className={tab === "seismic" ? "active" : ""}
+            onClick={() => setTab("seismic")}
+          >
             Seismic Profile (USGS)
           </button>
-          <button type="button" className={tab === "storm" ? "active" : ""} onClick={() => setTab("storm")}>
+          <button
+            type="button"
+            id="tab-storm"
+            role="tab"
+            aria-selected={tab === "storm"}
+            className={tab === "storm" ? "active" : ""}
+            onClick={() => setTab("storm")}
+          >
             Storm &amp; Flood Profile (NOAA)
+          </button>
+          <button
+            type="button"
+            id="tab-wildfire"
+            role="tab"
+            aria-selected={tab === "wildfire"}
+            className={tab === "wildfire" ? "active" : ""}
+            onClick={() => setTab("wildfire")}
+          >
+            Wildfire &amp; Risk (NIFC / ERA5)
           </button>
         </div>
         {loading && <span className="mono" style={{ fontSize: 12, color: "var(--text-muted)" }}>Computing profile</span>}
@@ -643,6 +775,218 @@ export function ProfilesView({ filters, theme, onSelectEvent }: ProfilesViewProp
             </div>
           )}
         </>
+      )}
+
+      {tab === "wildfire" && wildfire && (
+        <div role="tabpanel" aria-labelledby="tab-wildfire" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+          <div className="kpi-grid">
+            <div className="kpi-card">
+              <div className="kpi-label">Wildfires in scope</div>
+              <div className="kpi-value">{formatNumber(wildfire.stats.n)}</div>
+              <div className="kpi-sub">
+                {formatNumber(wildfire.stats.natural_count)} natural · {formatNumber(wildfire.stats.human_count)} human
+              </div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Total burned area</div>
+              <div className="kpi-value">{formatCompact(wildfire.stats.total_acres)} ac</div>
+              <div className="kpi-sub">Max single fire {formatCompact(wildfire.stats.max_acres)} ac</div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Mean ERA5 risk score</div>
+              <div className="kpi-value">{wildfire.stats.mean_risk_score || "—"} / 100</div>
+              <div className="kpi-sub">
+                {formatNumber(wildfire.stats.high_extreme_risk)} high/extreme · {formatNumber(wildfire.stats.weather_matched)} weather-matched
+              </div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Loss &amp; suppression</div>
+              <div className="kpi-value">{formatUsd(wildfire.stats.total_loss_usd)}</div>
+              <div className="kpi-sub">
+                {formatNumber(wildfire.stats.fatalities)} fatalities · {formatUsd(wildfire.stats.total_cost_usd)} est. suppression
+              </div>
+            </div>
+          </div>
+
+          <div className="grid-2">
+            <div className="card">
+              <div className="card-header">
+                <div>
+                  <h2 className="card-title">Monthly wildfires vs. ERA5 fire-weather risk</h2>
+                  <div className="card-sub">Event frequency against composite temp / RH / wind / rain risk</div>
+                </div>
+              </div>
+              <div className="card-body">
+                <EChart option={wfMonthlyOption} height={300} theme={theme} />
+              </div>
+            </div>
+
+            <div className="card">
+              <div className="card-header">
+                <div>
+                  <h2 className="card-title">Fire-weather risk tier vs. burned area</h2>
+                  <div className="card-sub">ERA5 Hot-Dry-Windy composite tiers (LOW–EXTREME)</div>
+                </div>
+              </div>
+              <div className="card-body">
+                {wildfire.risk_tiers.some((r) => r.tier !== "UNSCORED") ? (
+                  <EChart option={wfRiskTierOption} height={300} theme={theme} />
+                ) : (
+                  <div style={{ padding: 24, color: "var(--text-muted)", fontSize: 13 }}>
+                    No ERA5 weather-matched wildfires in the current filter slice
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid-2">
+            <div className="card">
+              <div className="card-header">
+                <div>
+                  <h2 className="card-title">Cross-hazard wildfire correlations (US)</h2>
+                  <div className="card-sub">Post-fire burn-scar cascades &amp; storm-preceded ignitions</div>
+                </div>
+              </div>
+              <div className="card-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                <div className="nav-section-label" style={{ paddingLeft: 0 }}>
+                  Post-wildfire flood &amp; landslide cascades (within 365 days &amp; ~55 km)
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  {wildfire.correlations.post_fire_cascades.length ? (
+                    wildfire.correlations.post_fire_cascades.map((c) => (
+                      <div key={c.secondary_hazard} className="kv-box" style={{ flex: "1 1 160px" }}>
+                        <div className="kv-k">Post-fire {hazardLabel(c.secondary_hazard)}</div>
+                        <div className="kv-v mono">{formatNumber(c.events)} events</div>
+                        <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                          Near {formatNumber(c.linked_wildfires)} prior wildfires
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div style={{ fontSize: 12, color: "var(--text-muted)" }}>No post-fire cascades in current scope</div>
+                  )}
+                </div>
+
+                <div className="nav-section-label" style={{ paddingLeft: 0 }}>
+                  Severe storms / tornadoes within 7 days before wildfire (~80 km)
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  {wildfire.correlations.storm_preceded.length ? (
+                    wildfire.correlations.storm_preceded.map((s) => (
+                      <div key={s.fire_cause} className="kv-box" style={{ flex: "1 1 130px" }}>
+                        <div className="kv-k">Cause: {s.fire_cause}</div>
+                        <div className="kv-v mono">{formatNumber(s.wildfires_preceded_by_storm)} fires</div>
+                      </div>
+                    ))
+                  ) : (
+                    <div style={{ fontSize: 12, color: "var(--text-muted)" }}>No storm-preceded wildfires in current scope</div>
+                  )}
+                </div>
+
+                <div className="nav-section-label" style={{ paddingLeft: 0 }}>
+                  ERA5 weather averages by risk tier
+                </div>
+                <div className="table-wrap" tabIndex={0} role="region" aria-label="Wildfire risk tier weather averages">
+                  <table className="data-table compact">
+                    <thead>
+                      <tr>
+                        <th scope="col">Tier</th>
+                        <th scope="col" className="num-col">Events</th>
+                        <th scope="col" className="num-col">Max °C</th>
+                        <th scope="col" className="num-col">Min RH%</th>
+                        <th scope="col" className="num-col">Gust km/h</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {wildfire.risk_tiers.filter((r) => r.tier !== "UNSCORED").map((r) => (
+                        <tr key={r.tier}>
+                          <td className="mono" style={{ fontWeight: 600 }}>{r.tier}</td>
+                          <td className="num-col">{formatNumber(r.events)}</td>
+                          <td className="num-col">{r.mean_temp_c ?? "—"}</td>
+                          <td className="num-col">{r.mean_rh_min ?? "—"}</td>
+                          <td className="num-col">{r.mean_wind_gust_kmh ?? "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div className="card">
+              <div className="card-header">
+                <div>
+                  <h2 className="card-title">State multi-hazard co-occurrence</h2>
+                  <div className="card-sub">Top wildfire states vs. severe storms, floods &amp; landslides</div>
+                </div>
+              </div>
+              <div className="table-wrap" tabIndex={0} role="region" aria-label="State multi-hazard co-occurrence">
+                <table className="data-table compact">
+                  <thead>
+                    <tr>
+                      <th scope="col">State</th>
+                      <th scope="col" className="num-col">Wildfires</th>
+                      <th scope="col" className="num-col">Storms</th>
+                      <th scope="col" className="num-col">Floods</th>
+                      <th scope="col" className="num-col">Landslides</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {wildfire.correlations.state_cooccurrence.map((s) => (
+                      <tr key={s.state}>
+                        <td style={{ fontWeight: 500 }}>{s.state}</td>
+                        <td className="num-col" style={{ color: "#FF2E63", fontWeight: 600 }}>{formatNumber(s.wildfires)}</td>
+                        <td className="num-col">{formatNumber(s.severe_storms)}</td>
+                        <td className="num-col">{formatNumber(s.floods)}</td>
+                        <td className="num-col">{formatNumber(s.landslides)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">Top 15 largest wildfires</h2>
+                <div className="card-sub">Ranked by acres burned · click a row to inspect full telemetry</div>
+              </div>
+            </div>
+            <div className="table-wrap" tabIndex={0} role="region" aria-label="Top 15 largest wildfires">
+              <table className="data-table compact">
+                <thead>
+                  <tr>
+                    <th scope="col">Date</th>
+                    <th scope="col">Incident</th>
+                    <th scope="col">State</th>
+                    <th scope="col">Cause</th>
+                    <th scope="col" className="num-col">Acres</th>
+                    <th scope="col" className="num-col">Risk Score</th>
+                    <th scope="col" className="num-col">Fatalities</th>
+                    <th scope="col" className="num-col">Loss (USD)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {wildfire.largest.map((w) => (
+                    <tr key={w.event_id} className="clickable" onClick={() => onSelectEvent(w.event_id)}>
+                      <td className="mono">{w.date}</td>
+                      <td style={{ fontWeight: 500 }}>{w.event_name || w.event_id}</td>
+                      <td>{w.state || "—"}</td>
+                      <td>{w.fire_cause || "—"}</td>
+                      <td className="num-col" style={{ fontWeight: 600 }}>{formatNumber(w.acres_burned)}</td>
+                      <td className="num-col">{w.risk_score !== null ? `${w.risk_score} (${w.risk_tier})` : "—"}</td>
+                      <td className="num-col">{formatNumber(w.fatalities)}</td>
+                      <td className="num-col">{formatUsd(w.loss_usd)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

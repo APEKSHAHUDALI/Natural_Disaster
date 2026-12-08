@@ -10,6 +10,7 @@ export const HAZARD_META: Record<
   SEVERE_STORM: { label: "Severe Storm", short: "SS", color: "#FFC043", bg: "rgba(255, 192, 67, 0.14)" },
   HAIL: { label: "Hail", short: "HL", color: "#00C2B8", bg: "rgba(0, 194, 184, 0.14)" },
   LANDSLIDE: { label: "Landslide", short: "LS", color: "#FF7D3B", bg: "rgba(255, 125, 59, 0.14)" },
+  WILDFIRE: { label: "Wildfire", short: "WF", color: "#FF2E63", bg: "rgba(255, 46, 99, 0.14)" },
 };
 
 export const SEVERITY_META: Record<

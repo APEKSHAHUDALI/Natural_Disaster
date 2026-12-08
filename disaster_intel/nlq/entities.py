@@ -85,6 +85,11 @@ class Entities:
     order_dir: str = "DESC"
     wants_diff: bool = False
     diff_dir: str = "DESC"
+    cascade: tuple[str, str] | None = None  # (primary_first, secondary_after)
+    distance_km: float | None = None
+    window_days: int | None = None
+    wants_count: bool = False
+    co_occur: str | None = None  # "year" | "month" | "overall"
 
     def count(self) -> int:
         signals = [
@@ -92,6 +97,7 @@ class Entities:
             self.months, self.severity, self.limit, self.magnitude_op or self.depth_op or self.tsunami_only
             or self.ef_scale, self.fatalities_op or self.loss_op, self.group_by, self.having,
             self.distinct_target, self.agg_col, self.metric_ops, self.wants_diff,
+            self.cascade, self.distance_km, self.window_days, self.co_occur,
         ]
         return sum(1 for s in signals if s)
 
@@ -119,18 +125,72 @@ class EntityExtractor:
         t = " " + text.lower().strip() + " "
         e = Entities()
 
-        # 1. Hazard types, longest synonym first, masking matches.
+        # 1. Hazard types, longest synonym first, masking matches with spaces to keep offsets.
         masked = t
+        hazard_spans: list[tuple[int, int, str]] = []
         for syn in sorted(DISASTER_SYNONYMS, key=len, reverse=True):
             pat = r"\b" + re.escape(syn) + r"(?:es|s)?\b"
-            if re.search(pat, masked):
-                canonical = DISASTER_SYNONYMS[syn]
-                if canonical not in e.disaster_types:
-                    e.disaster_types.append(canonical)
-                masked = re.sub(pat, " ", masked)
+            for m in re.finditer(pat, masked):
+                hazard_spans.append((m.start(), m.end(), DISASTER_SYNONYMS[syn]))
+            masked = re.sub(pat, lambda m: " " * len(m.group(0)), masked)
+        hazard_spans.sort(key=lambda x: x[0])
+        for _, _, canonical in hazard_spans:
+            if canonical not in e.disaster_types:
+                e.disaster_types.append(canonical)
         for syn, label in UNSUPPORTED_HAZARDS.items():
-            if re.search(r"\b" + re.escape(syn) + r"s?\b", t) and label not in e.unsupported_hazards:
+            if re.search(r"\b" + re.escape(syn) + r"(?:es|s)?\b", t) and label not in e.unsupported_hazards:
                 e.unsupported_hazards.append(label)
+
+        # 1b. Spatio-temporal cascade & proximity ("wildfires followed by floods within 55 km and 365 days").
+        if m := re.search(r"(?:within|under|less than|<=|<)?\s*(\d+(?:\.\d+)?)(?:\s*|-) *(?:km|kilometers?|kilometres?)\b", t):
+            e.distance_km = float(m.group(1))
+        elif m := re.search(r"(?:within|under|less than|<=|<)?\s*(\d+(?:\.\d+)?)(?:\s*|-) *(?:mi|miles?)\b", t):
+            e.distance_km = round(float(m.group(1)) * 1.60934, 1)
+
+        _win_num = rf"({_NUM}|a|an)"
+        if m := re.search(rf"\b{_win_num}(?:\s*|-) *(?:days?|das|dys)\b", t):
+            e.window_days = 1 if m.group(1) in ("a", "an") else int(parse_num(m.group(1)) or 1)
+        elif m := re.search(rf"\b{_win_num}(?:\s*|-) *weeks?\b", t):
+            n_wk = 1 if m.group(1) in ("a", "an") else int(parse_num(m.group(1)) or 1)
+            e.window_days = n_wk * 7
+        elif m := re.search(rf"\b{_win_num}(?:\s*|-) *months?\b", t):
+            n_mo = 1 if m.group(1) in ("a", "an") else int(parse_num(m.group(1)) or 1)
+            e.window_days = 365 if n_mo == 12 else n_mo * 30
+        elif m := re.search(rf"\b{_win_num}(?:\s*|-) *years?\b", t):
+            n_yr = 1 if m.group(1) in ("a", "an") else int(parse_num(m.group(1)) or 1)
+            e.window_days = n_yr * 365
+
+        e.wants_count = bool(re.search(r"\b(how many|number of|count)\b", t))
+
+        if len(e.disaster_types) >= 2:
+            # Find ordered pair from earliest two distinct hazard mentions.
+            first_span = hazard_spans[0]
+            second_span = next(sp for sp in hazard_spans[1:] if sp[2] != first_span[2])
+            h1, h2 = first_span[2], second_span[2]
+            between = t[first_span[1]:second_span[0]]
+            if re.search(r"\b(?:followed\s+by|then|trigger(?:ing|ed)?|lead(?:ing)?\s+to|caus(?:ing|ed)|before|prior\s+to)\b", between):
+                e.cascade = (h1, h2)
+            elif re.search(r"\b(?:after|following|preceded\s+by|triggered\s+by|caused\s+by)\b", between):
+                e.cascade = (h2, h1)
+            elif e.distance_km is not None or e.window_days is not None:
+                e.cascade = (h1, h2)
+        elif len(e.disaster_types) == 1 and re.search(r"\bpost[-\s]*(?:wild)?fire\b", t) and e.disaster_types[0] != "WILDFIRE":
+            e.cascade = ("WILDFIRE", e.disaster_types[0])
+            e.disaster_types.insert(0, "WILDFIRE")
+
+        if (
+            len(e.disaster_types) >= 2
+            and not e.cascade
+            and not re.search(r"\b(compare|comparison|versus|vs\.?|difference)\b", t)
+        ):
+            if m := re.search(r"\b(?:within|in|during)\s+the\s+same\s+(year|month)\b", t):
+                e.co_occur = m.group(1)
+            elif re.search(
+                r"\b(?:both|all\s+(?:of\b|three\b|four\b|two\b|\d+\b)|co[-\s]?occur\w*|simultaneous\w*)\b"
+                r"|\b(?:states?|countries|country)\s+(?:where|in which|that\s+(?:had|have|experienced))\b",
+                t,
+            ):
+                e.co_occur = "overall"
 
         # 2. Years.
         rng = re.search(r"\b(?:between|from)\s+((?:19|20)\d{2})\s+(?:and|to|-|through|until)\s+((?:19|20)\d{2})\b", t)
@@ -209,6 +269,12 @@ class EntityExtractor:
             e.metric_ops.append(("hail_size_inches", _OP_MAP.get(m.group(1), ">="), float(m.group(2))))
         if m := re.search(rf"\b(?:lasting|duration|lasted)\s*{_OP}\s*(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b", t):
             e.metric_ops.append(("duration_hours", _OP_MAP.get(m.group(1), ">="), float(m.group(2))))
+        if m := re.search(rf"\b(?:acres?(?:\s+burned)?|burned\s+area|fire\s+size)\s*{_OP}\s*(\d+(?:,\d+)*(?:\.\d+)?)\b", t):
+            e.metric_ops.append(("acres_burned", _OP_MAP.get(m.group(1), ">="), float(m.group(2).replace(",", ""))))
+        elif m := re.search(rf"{_OP}\s+(\d+(?:,\d+)*(?:\.\d+)?)\s+acres?(?:\s+burned)?\b", t):
+            e.metric_ops.append(("acres_burned", _OP_MAP.get(m.group(1), ">="), float(m.group(2).replace(",", ""))))
+        if m := re.search(rf"\b(?:fire\s+(?:weather\s+)?risk(?:\s+score)?)\s*{_OP}\s*(\d+(?:\.\d+)?)\b", t):
+            e.metric_ops.append(("fire_weather_risk_score", _OP_MAP.get(m.group(1), ">="), float(m.group(2))))
 
         # 7. Severity tiers.
         for tier in ("CATASTROPHIC", "SEVERE", "MODERATE", "MINOR"):
@@ -235,12 +301,40 @@ class EntityExtractor:
         cmask = smask
         if re.search(r"\b(south|central|latin|north)\s+america\b", cmask):
             cmask = re.sub(r"\b(south|central|latin|north)\s+america\b", " ", cmask)
+        # Strip pronoun uses of "us" ("tell us", "show us", ...) before checking US country patterns.
+        cmask_country = re.sub(
+            r"\b(?:tell|show|give|let|ask|join|help|teach|remind)\s+us\b", " ", cmask
+        )
+
+        def _add_country(iso: str) -> None:
+            target = e.countries if iso in self.present else e.unknown_countries
+            if iso not in target:
+                target.append(iso)
+
         for pat, iso in self._country_patterns:
-            if pat.search(cmask):
-                cmask = pat.sub(" ", cmask)
-                target = e.countries if iso in self.present else e.unknown_countries
-                if iso not in target:
-                    target.append(iso)
+            if pat.search(cmask_country):
+                cmask_country = pat.sub(" ", cmask_country)
+                _add_country(iso)
+        if re.search(r"\b(?:u\.k\.?|uk)\b", cmask_country):
+            cmask_country = re.sub(r"\b(?:u\.k\.?|uk)\b", " ", cmask_country)
+            _add_country("GBR")
+        us_matched = False
+        if re.search(r"\b(?:u\.s\.a\.?|u\.s\.)\b", cmask_country):
+            us_matched = True
+        elif not text.isupper() and re.search(r"\bUS\b", text) and not re.search(
+            r"\b(?:tell|show|give|let|ask|join|help|teach|remind|for)\s+US\b", text, flags=re.IGNORECASE
+        ):
+            us_matched = True
+        elif re.search(
+            r"\bthe\s+us\b"
+            r"|\b(?:in|from|across|throughout|within|outside|around|into)\s+(?:the\s+)?us\b"
+            r"|\b(?:and|or|vs\.?|versus)\s+us\b"
+            r"|\bus\s+(?:and|or|vs\.?|versus|wildfires?|floods?|tornado(?:e)?s?|earthquakes?|quakes?|storms?|severe\s+storms?|hail\w*|landslides?|disasters?|events?|states?|data|records?)\b",
+            cmask_country,
+        ):
+            us_matched = True
+        if us_matched:
+            _add_country("USA")
         if "Georgia" in e.states and e.disaster_types == ["EARTHQUAKE"] and "GEO" in self.present:
             e.states.remove("Georgia")
             if "GEO" not in e.countries:
@@ -279,7 +373,7 @@ class EntityExtractor:
             if v is not None:
                 e.having = {"expr": "COUNT(DISTINCT disaster_type)", "alias": "hazard_types", "op": _OP_MAP.get(m.group(1), ">="), "val": int(v)}
         elif e.group_by and (m := re.search(
-            rf"{_OP}\s+({_NUM})\s+(?:total\s+)?(?:events?|records?|incidents?|occurrences?|earthquakes?|quakes?|floods?|tornado(?:e)?s?|storms?|hailstorms?|hail events?|landslides?|disasters?)\b",
+            rf"{_OP}\s+({_NUM})\s+(?:total\s+)?(?:events?|records?|incidents?|occurrences?|earthquakes?|quakes?|floods?|tornado(?:e)?s?|storms?|hailstorms?|hail events?|landslides?|wildfires?|fires?|disasters?)\b",
             t,
         )):
             v = parse_num(m.group(2))
@@ -319,6 +413,8 @@ class EntityExtractor:
             (r"hail ?size|hailstone size|size of hail", "hail_size_inches"),
             (r"wind (?:speed|gust)|gusts?", "wind_speed_gust_knots"),
             (r"path length|track length|tornado length", "tornado_length_miles"),
+            (r"acres?(?: burned)?|burned area", "acres_burned"),
+            (r"fire (?:weather )?risk", "fire_weather_risk_score"),
         ]
         for pat, col in agg_rules:
             if re.search(pat, t):

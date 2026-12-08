@@ -19,8 +19,8 @@ log = logging.getLogger(__name__)
 SCHEMA_PROMPT = """You translate questions about a natural-disaster lakehouse into a single DuckDB SQL query.
 
 Tables (DuckDB, read-only):
-- disasters d — one row per event (246,611 rows, 2018-2024).
-  event_id, data_source ('USGS' | 'NOAA_NCEI'), disaster_type ('EARTHQUAKE','FLOOD','TORNADO','SEVERE_STORM','HAIL','LANDSLIDE'),
+- disasters d — one row per event (256,295 rows, 2018-2024).
+  event_id, data_source ('USGS' | 'NOAA_NCEI' | 'NIFC_WFIGS'), disaster_type ('EARTHQUAKE','FLOOD','TORNADO','SEVERE_STORM','HAIL','LANDSLIDE','WILDFIRE'),
   disaster_subtype, event_name, country_iso3 (ISO 3166 alpha-3, NULL for marine events), country_name,
   state_province (US state name for US events, else NULL), county_district, region, location_desc, is_marine BOOLEAN,
   latitude, longitude, start_time_utc TIMESTAMPTZ, end_time_utc TIMESTAMPTZ, year SMALLINT, month, day, day_of_year,
@@ -32,16 +32,21 @@ Tables (DuckDB, read-only):
   azimuthal_gap_deg, dmin_deg, rms_seconds, horizontal_error_km, depth_error_km.
 - storm_metrics s — event_id, tornado_f_scale ('EF0'..'EF5','EFU'), tornado_length_miles, tornado_width_yards,
   wind_speed_gust_knots, hail_size_inches, flood_cause, track_begin_lat, track_begin_lon, track_end_lat, track_end_lon.
-- weather_observations w — ERA5 weather for only 50 events (sparse): event_id, temp_max_c, temp_min_c, temp_mean_c,
+- wildfire_metrics w — event_id, acres_burned, discovery_acres, fire_cause ('Natural','Human','Undetermined','Unknown'),
+  fuel_model, fire_behavior, percent_contained, estimated_cost_usd, personnel_count, fire_weather_risk_score (0-100),
+  risk_tier ('LOW','MODERATE','HIGH','EXTREME').
+- weather_observations wo — ERA5 weather (~3,527 events): event_id, temp_max_c, temp_min_c, temp_mean_c,
   precipitation_mm, wind_speed_max_kmh, wind_gust_max_kmh, relative_humidity_max_pct, relative_humidity_min_pct.
 
 Domain facts you must respect:
 - Earthquakes come from USGS (M5.0+ worldwide) and carry NO loss or casualty data (all zeros) — say so rather than
-  reporting zero deaths as a finding. All other hazards come from NOAA Storm Events and cover only the United States
-  and its territories.
+  reporting zero deaths as a finding.
+- Floods, severe storms, wildfires, and landslides cover 130 countries worldwide (NOAA/NIFC for US; GDACS, DFO,
+  and NASA GLC internationally). Tornadoes cover the United States (NOAA) and Canada (NTP Canada).
+  Hail covers the United States (NOAA) and Canada (Integrated Canadian Hail Database).
 - tsunami_flag=1 means USGS issued tsunami messaging for an oceanic event, not that a tsunami occurred.
-- Severity tier is the maximum of impact (fatalities/injuries/loss) and hazard intensity (PAGER, magnitude, EF scale).
-- Join facts with `JOIN earthquake_metrics e USING (event_id)` / `JOIN storm_metrics s USING (event_id)`.
+- Severity tier is the maximum of impact (fatalities/injuries/loss) and hazard intensity (PAGER, magnitude, EF scale, wildfire acres).
+- Join facts with `JOIN earthquake_metrics e USING (event_id)` / `JOIN storm_metrics s USING (event_id)` / `JOIN wildfire_metrics w USING (event_id)`.
 
 Rules: one SELECT (CTEs allowed), no DDL/DML, no file or table functions, always LIMIT row-level results to <= 200,
 prefer readable column aliases, money in USD. If the question cannot be answered from these tables, set

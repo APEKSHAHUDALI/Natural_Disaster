@@ -62,7 +62,8 @@ def _fk(con):
         """
         SELECT (SELECT COUNT(*) FROM earthquake_metrics e ANTI JOIN disasters d USING (event_id))
              + (SELECT COUNT(*) FROM storm_metrics s ANTI JOIN disasters d USING (event_id))
-             + (SELECT COUNT(*) FROM weather_observations w ANTI JOIN disasters d USING (event_id))
+             + (SELECT COUNT(*) FROM wildfire_metrics w ANTI JOIN disasters d USING (event_id))
+             + (SELECT COUNT(*) FROM weather_observations wo ANTI JOIN disasters d USING (event_id))
         """,
     )[0]
     return orphans == 0, f"{orphans} orphan fact rows", orphans
@@ -73,8 +74,9 @@ def _isolation(con):
     bad = _one(
         con,
         """
-        SELECT (SELECT COUNT(*) FROM storm_metrics JOIN disasters USING (event_id) WHERE disaster_type = 'EARTHQUAKE')
+        SELECT (SELECT COUNT(*) FROM storm_metrics JOIN disasters USING (event_id) WHERE disaster_type IN ('EARTHQUAKE', 'WILDFIRE'))
              + (SELECT COUNT(*) FROM earthquake_metrics JOIN disasters USING (event_id) WHERE disaster_type <> 'EARTHQUAKE')
+             + (SELECT COUNT(*) FROM wildfire_metrics JOIN disasters USING (event_id) WHERE disaster_type <> 'WILDFIRE')
         """,
     )[0]
     return bad == 0, f"{bad} fact rows attached to the wrong hazard type", bad

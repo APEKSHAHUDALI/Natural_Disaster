@@ -4,7 +4,8 @@ export type HazardType =
   | "TORNADO"
   | "SEVERE_STORM"
   | "HAIL"
-  | "LANDSLIDE";
+  | "LANDSLIDE"
+  | "WILDFIRE";
 
 export type SeverityTier = "MINOR" | "MODERATE" | "SEVERE" | "CATASTROPHIC";
 
@@ -169,6 +170,7 @@ export interface EventDetailResponse {
   event: Record<string, unknown>;
   earthquake: Record<string, unknown> | null;
   storm: Record<string, unknown> | null;
+  wildfire: Record<string, unknown> | null;
   weather: Record<string, unknown> | null;
   nearby: {
     event_id: string;
@@ -224,6 +226,76 @@ export interface StormProfileResponse {
     events: number;
     loss_usd: number;
   }[];
+}
+
+export interface WildfireProfileResponse {
+  stats: {
+    n: number;
+    total_acres: number;
+    mean_acres: number;
+    max_acres: number;
+    total_cost_usd: number;
+    total_loss_usd: number;
+    fatalities: number;
+    natural_count: number;
+    human_count: number;
+    weather_matched: number;
+    mean_risk_score: number;
+    high_extreme_risk: number;
+  };
+  causes: {
+    cause: string;
+    events: number;
+    acres: number;
+    loss_usd: number;
+    fatalities: number;
+  }[];
+  risk_tiers: {
+    tier: string;
+    events: number;
+    mean_acres: number | null;
+    mean_temp_c: number | null;
+    mean_rh_min: number | null;
+    mean_wind_gust_kmh: number | null;
+  }[];
+  fuel_models: { fuel: string; events: number; acres: number }[];
+  largest: {
+    event_id: string;
+    event_name: string | null;
+    state: string | null;
+    date: string;
+    acres_burned: number | null;
+    fire_cause: string | null;
+    risk_score: number | null;
+    risk_tier: string | null;
+    fatalities: number;
+    loss_usd: number;
+  }[];
+  monthly: {
+    month: number;
+    events: number;
+    acres: number;
+    mean_risk_score: number | null;
+  }[];
+  correlations: {
+    state_cooccurrence: {
+      state: string;
+      wildfires: number;
+      severe_storms: number;
+      floods: number;
+      landslides: number;
+      earthquakes: number;
+    }[];
+    post_fire_cascades: {
+      secondary_hazard: HazardType;
+      events: number;
+      linked_wildfires: number;
+    }[];
+    storm_preceded: {
+      fire_cause: string;
+      wildfires_preceded_by_storm: number;
+    }[];
+  };
 }
 
 export interface QualityCheck {

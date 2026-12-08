@@ -225,6 +225,24 @@ export function EventDrawer({ eventId, onClose, onSelectEvent }: EventDrawerProp
               </section>
             )}
 
+            {data?.wildfire && (
+              <section>
+                <div className="nav-section-label" style={{ paddingLeft: 0 }}>
+                  Wildfire telemetry &amp; fire-weather risk
+                </div>
+                <div className="kv-grid">
+                  {Object.entries(data.wildfire)
+                    .filter(([, v]) => v !== null && v !== undefined)
+                    .map(([k, v]) => (
+                      <div key={k} className="kv-box">
+                        <div className="kv-k">{k.replace(/_/g, " ")}</div>
+                        <div className="kv-v mono">{String(v)}</div>
+                      </div>
+                    ))}
+                </div>
+              </section>
+            )}
+
             {data?.weather && (
               <section>
                 <div className="nav-section-label" style={{ paddingLeft: 0 }}>

@@ -11,7 +11,10 @@ from __future__ import annotations
 import sqlglot
 from sqlglot import exp
 
-ALLOWED_TABLES = {"disasters", "earthquake_metrics", "storm_metrics", "weather_observations", "earthquakes", "storms"}
+ALLOWED_TABLES = {
+    "disasters", "earthquake_metrics", "storm_metrics", "wildfire_metrics",
+    "weather_observations", "earthquakes", "storms", "wildfires",
+}
 FORBIDDEN_FUNCS = {
     "read_csv", "read_csv_auto", "read_parquet", "read_json", "read_json_auto", "read_text", "read_blob",
     "glob", "sqlite_scan", "parquet_scan", "query", "query_table", "getenv", "current_setting",

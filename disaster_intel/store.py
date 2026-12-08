@@ -28,7 +28,7 @@ from .config import Settings, get_settings
 
 log = logging.getLogger(__name__)
 
-TABLES = ("disasters", "earthquake_metrics", "storm_metrics", "weather_observations")
+TABLES = ("disasters", "earthquake_metrics", "storm_metrics", "wildfire_metrics", "weather_observations")
 
 
 class StoreError(RuntimeError):
@@ -79,7 +79,19 @@ class Store:
             "hive_partitioning = true, hive_types = {'disaster_type': VARCHAR, 'year': SMALLINT})"
         )
         for name in TABLES[1:]:
-            self._con.execute(f"CREATE TABLE {name} AS SELECT * FROM read_parquet('{g}/{name}/*.parquet')")
+            if (gold / name).exists():
+                self._con.execute(f"CREATE TABLE {name} AS SELECT * FROM read_parquet('{g}/{name}/*.parquet')")
+            elif name == "wildfire_metrics":
+                self._con.execute(
+                    """
+                    CREATE TABLE wildfire_metrics (
+                        event_id VARCHAR, acres_burned DOUBLE, discovery_acres DOUBLE,
+                        fire_cause VARCHAR, fuel_model VARCHAR, fire_behavior VARCHAR,
+                        percent_contained DOUBLE, estimated_cost_usd DOUBLE,
+                        personnel_count INTEGER, fire_weather_risk_score DOUBLE, risk_tier VARCHAR
+                    )
+                    """
+                )
         self._con.execute(
             """
             CREATE VIEW earthquakes AS
@@ -90,6 +102,12 @@ class Store:
             """
             CREATE VIEW storms AS
             SELECT d.*, s.* EXCLUDE (event_id) FROM disasters d JOIN storm_metrics s USING (event_id)
+            """
+        )
+        self._con.execute(
+            """
+            CREATE VIEW wildfires AS
+            SELECT d.*, w.* EXCLUDE (event_id) FROM disasters d JOIN wildfire_metrics w USING (event_id)
             """
         )
         self._con.execute("SET enable_external_access = false")
@@ -162,12 +180,12 @@ class Store:
 
     def describe(self) -> list[dict]:
         out = []
-        for table in (*TABLES, "earthquakes", "storms"):
+        for table in (*TABLES, "earthquakes", "storms", "wildfires"):
             cols = self.cursor().execute(f"DESCRIBE {table}").fetchall()
             out.append(
                 {
                     "name": table,
-                    "kind": "view" if table in ("earthquakes", "storms") else "table",
+                    "kind": "view" if table in ("earthquakes", "storms", "wildfires") else "table",
                     "rows": self.scalar(f"SELECT COUNT(*) FROM {table}"),
                     "columns": [{"name": c[0], "type": c[1]} for c in cols],
                 }

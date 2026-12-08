@@ -41,7 +41,7 @@ def test_filters_are_parameterised(store):
 
 def test_filters_validate_vocabulary():
     with pytest.raises(ValidationError):
-        Filters(hazards=["WILDFIRE"])
+        Filters(hazards=["VOLCANO"])
     with pytest.raises(ValidationError):
         Filters(countries=["U$A"])
 
@@ -93,6 +93,12 @@ def test_events_paging_and_sort_whitelist(store):
 
 
 def test_real_lakehouse_integrity(real_store):
-    assert real_store.count("disasters") == 246_611
-    assert real_store.scalar("SELECT COUNT(DISTINCT event_id) FROM disasters") == 246_611
+    assert real_store.count("disasters") == 263_943
+    assert real_store.scalar("SELECT COUNT(DISTINCT event_id) FROM disasters") == 263_943
     assert real_store.scalar("SELECT COUNT(*) FROM disasters WHERE country_iso3 LIKE 'X%'") == 0
+    assert real_store.scalar("SELECT COUNT(DISTINCT country_iso3) FROM disasters WHERE NOT is_marine") == 130
+    wf = analytics.wildfire_profile(real_store, Filters())
+    assert wf["stats"]["n"] == 10_204
+    assert wf["stats"]["weather_matched"] > 3_000
+    assert len(wf["correlations"]["post_fire_cascades"]) >= 1
+    assert len(wf["correlations"]["state_cooccurrence"]) >= 5

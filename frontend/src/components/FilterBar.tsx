@@ -16,6 +16,7 @@ const HAZARD_ORDER: HazardType[] = [
   "FLOOD",
   "EARTHQUAKE",
   "TORNADO",
+  "WILDFIRE",
   "LANDSLIDE",
 ];
 

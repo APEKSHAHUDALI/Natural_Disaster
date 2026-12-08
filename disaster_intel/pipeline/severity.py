@@ -59,7 +59,12 @@ def _bump(rank: np.ndarray, drivers: list[list[str]], tier: np.ndarray, label: p
             drivers[i].append(label.iat[i])
 
 
-def compute_severity(core: pd.DataFrame, quakes: pd.DataFrame, storms: pd.DataFrame) -> pd.DataFrame:
+def compute_severity(
+    core: pd.DataFrame,
+    quakes: pd.DataFrame,
+    storms: pd.DataFrame,
+    wildfires: pd.DataFrame | None = None,
+) -> pd.DataFrame:
     """Return ``core`` with ``severity_tier`` and ``severity_drivers`` recomputed."""
     df = core.copy()
     df["fatalities_total"] = df["fatalities_direct"].fillna(0) + df["fatalities_indirect"].fillna(0)
@@ -88,6 +93,16 @@ def compute_severity(core: pd.DataFrame, quakes: pd.DataFrame, storms: pd.DataFr
     wind = s["wind_speed_gust_knots"].to_numpy(dtype=float)
     wind_tier = np.where(wind >= 80, 1, 0).astype(np.int8)
     _bump(rank, drivers, wind_tier, pd.Series(["wind>=80kt"] * len(df)))
+
+    # Hazard intensity: wildfire burned acreage.
+    if wildfires is not None and len(wildfires):
+        w = df[["event_id"]].merge(wildfires[["event_id", "acres_burned"]], on="event_id", how="left")
+        acres = w["acres_burned"].fillna(0).to_numpy(dtype=float)
+        wf_tier = np.select([acres >= 100_000, acres >= 25_000, acres >= 5_000], [3, 2, 1], 0).astype(np.int8)
+        wf_label = pd.Series(
+            np.select([acres >= 100_000, acres >= 25_000, acres >= 5_000], ["acres>=100K", "acres>=25K", "acres>=5K"], "")
+        )
+        _bump(rank, drivers, wf_tier, wf_label)
 
     df["severity_tier"] = pd.Categorical.from_codes(rank, categories=TIERS).astype(str)
     df["severity_drivers"] = [";".join(d) if d else "baseline" for d in drivers]

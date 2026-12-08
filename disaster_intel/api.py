@@ -258,6 +258,11 @@ def storm(store: StoreDep, f: FiltersQ) -> dict:
     return analytics.storm_profile(store, f)
 
 
+@app.get("/api/profiles/wildfire", tags=["profiles"])
+def wildfire(store: StoreDep, f: FiltersQ) -> dict:
+    return analytics.wildfire_profile(store, f)
+
+
 @lru_cache(maxsize=1)
 def _quality() -> dict:
     return run_checks(state.store.cursor(), state.store.settings)
@@ -275,7 +280,10 @@ def schema(store: StoreDep) -> dict:
 
 @app.get("/api/schema/{table}/sample", tags=["lakehouse"])
 def table_sample(store: StoreDep, table: str, limit: int = Query(25, ge=1, le=200)) -> dict:
-    allowed = {"disasters", "earthquake_metrics", "storm_metrics", "weather_observations", "earthquakes", "storms"}
+    allowed = {
+        "disasters", "earthquake_metrics", "storm_metrics", "wildfire_metrics",
+        "weather_observations", "earthquakes", "storms", "wildfires",
+    }
     if table not in allowed:
         raise HTTPException(status_code=404, detail="unknown table")
     res = store.run(f"SELECT * FROM {table} LIMIT {int(limit)}")

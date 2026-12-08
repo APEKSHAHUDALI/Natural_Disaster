@@ -17,7 +17,7 @@ def suggest_chart(columns: list[str], rows: list[list]) -> dict | None:
         return {"type": "map", "lat": columns[lower.index("latitude")], "lon": columns[lower.index("longitude")]}
     if len(rows) == 1 and numeric and len(columns) <= 8:
         return {"type": "stat", "values": [columns[i] for i in numeric]}
-    if "event_id" in lower:
+    if "event_id" in lower or any(c.endswith("_id") for c in lower):
         return None  # individual events without coordinates: a table is the right view
     measures = [columns[i] for i in numeric if lower[i] not in ("year", "month", "latitude", "longitude", "tsunami_flag")]
     if not measures:

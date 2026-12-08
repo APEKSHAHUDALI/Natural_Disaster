@@ -15,9 +15,10 @@ DIM_COLS = {
 }
 EQ_COLS = {"magnitude", "focal_depth_km", "mmi_intensity"}
 STORM_COLS = {"hail_size_inches", "wind_speed_gust_knots", "tornado_length_miles"}
+WF_COLS = {"acres_burned", "fire_weather_risk_score", "estimated_cost_usd"}
 PLURAL = {
     "EARTHQUAKE": "earthquakes", "FLOOD": "floods", "TORNADO": "tornadoes", "SEVERE_STORM": "severe storms",
-    "HAIL": "hail events", "LANDSLIDE": "landslides",
+    "HAIL": "hail events", "LANDSLIDE": "landslides", "WILDFIRE": "wildfires",
 }
 MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 ALIASES = {
@@ -26,6 +27,8 @@ ALIASES = {
     "duration_hours": "duration_hours", "magnitude": "magnitude", "focal_depth_km": "depth_km",
     "mmi_intensity": "mmi", "hail_size_inches": "hail_size_in", "wind_speed_gust_knots": "wind_gust_kt",
     "tornado_length_miles": "path_length_mi",
+    "acres_burned": "acres_burned", "fire_weather_risk_score": "fire_risk_score",
+    "estimated_cost_usd": "suppression_cost_usd",
 }
 CORE_NUMERIC = {
     "total_economic_loss_usd", "property_damage_usd", "crop_damage_usd", "fatalities_total",
@@ -37,6 +40,8 @@ LABELS = {
     "duration_hours": "duration (hours)", "magnitude": "magnitude", "focal_depth_km": "focal depth (km)",
     "mmi_intensity": "MMI intensity", "hail_size_inches": "hail size (in)",
     "wind_speed_gust_knots": "wind gust (kt)", "tornado_length_miles": "tornado path length (mi)",
+    "acres_burned": "acres burned", "fire_weather_risk_score": "fire weather risk score",
+    "estimated_cost_usd": "suppression cost (USD)",
 }
 TIER_ORDER = "list_position(['MINOR','MODERATE','SEVERE','CATASTROPHIC'], d.severity_tier)"
 
@@ -57,12 +62,14 @@ class SQLBuilder:
     MAX_LIMIT = 500
     singular = False  # set per question by the engine ("the deadliest tornado" -> 1 row)
 
-    def _joins(self, e: Entities, force_eq: bool = False, force_storm: bool = False) -> str:
+    def _joins(self, e: Entities, force_eq: bool = False, force_storm: bool = False, force_wf: bool = False) -> str:
         joins = []
         if force_eq or e.magnitude_op or e.depth_op or e.tsunami_only or e.agg_col in EQ_COLS or e.order_col == "magnitude":
             joins.append("JOIN earthquake_metrics e ON e.event_id = d.event_id")
         if force_storm or e.ef_scale or e.agg_col in STORM_COLS or any(c in STORM_COLS for c, _, _ in e.metric_ops):
             joins.append("JOIN storm_metrics s ON s.event_id = d.event_id")
+        if force_wf or e.agg_col in WF_COLS or any(c in WF_COLS for c, _, _ in e.metric_ops):
+            joins.append("JOIN wildfire_metrics w ON w.event_id = d.event_id")
         return "".join("\n" + j for j in joins)
 
     def _clauses(self, e: Entities) -> list[str]:
@@ -111,9 +118,24 @@ class SQLBuilder:
             return f"e.{col}"
         if col in STORM_COLS:
             return f"s.{col}"
+        if col in WF_COLS:
+            return f"w.{col}"
         return f"d.{col}"
 
     country_names: dict[str, str] = {}
+
+    @staticmethod
+    def _multi_dims(e: Entities) -> list[str]:
+        dims: list[str] = []
+        if len(e.states) >= 2:
+            dims.append("state")
+        elif len(e.countries) >= 2:
+            dims.append("country")
+        if len(e.disaster_types) >= 2:
+            dims.append("hazard")
+        if len(e.years) >= 2 and not e.year_range and not e.year_op:
+            dims.append("year")
+        return dims
 
     def _describe(self, e: Entities) -> str:
         parts = []
@@ -145,6 +167,199 @@ class SQLBuilder:
         scope = self._describe(e)
         limit = self._limit(e)
         j = self._joins(e)
+
+        if intent == "CASCADE" and e.cascade:
+            h1, h2 = e.cascade
+            dist_km = e.distance_km if e.distance_km is not None else 55.0
+            days = e.window_days if e.window_days is not None else 365
+            cell_lat = round(max(dist_km / 110.0, 0.25), 6)
+            cell_lon = round(max(dist_km / 35.0, 0.25), 6)
+
+            def _scope_clauses(alias: str, hazard: str, include_time: bool) -> str:
+                parts = [f"{alias}.disaster_type = {lit(hazard)}"]
+                if include_time:
+                    if e.year_range:
+                        parts.append(f"{alias}.year BETWEEN {e.year_range[0]} AND {e.year_range[1]}")
+                    elif e.year_op:
+                        parts.append(f"{alias}.year {e.year_op[0]} {e.year_op[1]}")
+                    elif e.years:
+                        parts.append(_in(f"{alias}.year", e.years))
+                    if e.months:
+                        parts.append(_in(f"{alias}.month", e.months))
+                    if e.states:
+                        parts.append(_in(f"{alias}.state_province", e.states))
+                    if e.countries:
+                        parts.append(_in(f"{alias}.country_iso3", e.countries))
+                    if e.severity:
+                        parts.append(_in(f"{alias}.severity_tier", e.severity))
+                return " AND ".join(parts)
+
+            p1 = PLURAL.get(h1, h1.lower())
+            p2 = PLURAL.get(h2, h2.lower())
+            haversine = (
+                "6371 * 2 * asin(sqrt(least(1.0,\n"
+                "        power(sin(radians(b.latitude - a.latitude) / 2), 2)\n"
+                "        + cos(radians(a.latitude)) * cos(radians(b.latitude))\n"
+                "        * power(sin(radians(b.longitude - a.longitude) / 2), 2))))"
+            )
+            ctes = (
+                f"WITH primary_ev AS (\n"
+                f"    SELECT a.event_id, a.event_name, a.country_name, a.state_province, a.year, a.month,\n"
+                f"           a.latitude, a.longitude, a.start_time_utc,\n"
+                f"           CAST(floor(a.latitude / {cell_lat}) AS BIGINT) + dlat AS lat_bin,\n"
+                f"           CAST(floor(a.longitude / {cell_lon}) AS BIGINT) + dlon AS lon_bin\n"
+                f"    FROM disasters a\n"
+                f"    CROSS JOIN UNNEST([-1, 0, 1]) AS t1(dlat)\n"
+                f"    CROSS JOIN UNNEST([-1, 0, 1]) AS t2(dlon)\n"
+                f"    WHERE {_scope_clauses('a', h1, include_time=True)}\n"
+                f"),\n"
+                f"secondary_ev AS (\n"
+                f"    SELECT b.event_id, b.event_name, b.state_province, b.latitude, b.longitude, b.start_time_utc,\n"
+                f"           b.total_economic_loss_usd, b.fatalities_total,\n"
+                f"           CAST(floor(b.latitude / {cell_lat}) AS BIGINT) AS lat_bin,\n"
+                f"           CAST(floor(b.longitude / {cell_lon}) AS BIGINT) AS lon_bin\n"
+                f"    FROM disasters b\n"
+                f"    WHERE {_scope_clauses('b', h2, include_time=False)}\n"
+                f"),\n"
+                f"pairs AS (\n"
+                f"    SELECT a.event_id AS primary_id, a.event_name AS primary_name,\n"
+                f"           a.state_province, a.country_name, a.year, a.month, a.start_time_utc AS primary_start,\n"
+                f"           b.event_id AS secondary_id, b.event_name AS secondary_name,\n"
+                f"           b.start_time_utc AS secondary_start, b.total_economic_loss_usd, b.fatalities_total,\n"
+                f"           {haversine} AS distance_km,\n"
+                f"           epoch(b.start_time_utc - a.start_time_utc) / 86400.0 AS lag_days\n"
+                f"    FROM primary_ev a\n"
+                f"    JOIN secondary_ev b\n"
+                f"      ON b.lat_bin = a.lat_bin\n"
+                f"     AND b.lon_bin = a.lon_bin\n"
+                f"     AND b.start_time_utc > a.start_time_utc\n"
+                f"     AND b.start_time_utc <= a.start_time_utc + INTERVAL {int(days)} DAY\n"
+                f"    WHERE {haversine} <= {dist_km}\n"
+                f")\n"
+            )
+            slug1 = p1.replace(" ", "_")
+            slug2 = p2.replace(" ", "_")
+            if e.group_by in ("state", "country", "year", "month"):
+                col = DIM_COLS[e.group_by]
+                order = "1 ASC" if e.group_by in ("year", "month") else f"cascade_pairs {e.order_dir}"
+                sql = (
+                    f"{ctes}"
+                    f"SELECT {col} AS {e.group_by},\n"
+                    f"       COUNT(DISTINCT primary_id) AS {slug1}_followed,\n"
+                    f"       COUNT(DISTINCT secondary_id) AS subsequent_{slug2},\n"
+                    f"       COUNT(*) AS cascade_pairs,\n"
+                    f"       ROUND(AVG(distance_km), 1) AS avg_distance_km,\n"
+                    f"       ROUND(AVG(lag_days), 1) AS avg_lag_days\n"
+                    f"FROM pairs\n"
+                    f"WHERE {col} IS NOT NULL\n"
+                    f"GROUP BY 1\n"
+                    f"ORDER BY {order}\n"
+                    f"LIMIT {self._limit(e, 60)}"
+                )
+                return sql, (
+                    f"{p1.title()} followed by {p2} within {dist_km:g} km and {days} days, "
+                    f"grouped by {e.group_by}."
+                )
+            if e.wants_count:
+                sql = (
+                    f"{ctes}"
+                    f"SELECT COUNT(DISTINCT primary_id) AS {slug1}_followed,\n"
+                    f"       COUNT(DISTINCT secondary_id) AS subsequent_{slug2},\n"
+                    f"       COUNT(*) AS cascade_pairs,\n"
+                    f"       ROUND(AVG(distance_km), 1) AS avg_distance_km,\n"
+                    f"       ROUND(AVG(lag_days), 1) AS avg_lag_days\n"
+                    f"FROM pairs"
+                )
+                return sql, f"Count of {p1} followed by {p2} within {dist_km:g} km and {days} days."
+            sql = (
+                f"{ctes}"
+                f"SELECT primary_id AS {h1.lower()}_id, primary_name AS {h1.lower()}_name, state_province AS state,\n"
+                f"       strftime(primary_start, '%Y-%m-%d') AS {h1.lower()}_date,\n"
+                f"       secondary_id AS {h2.lower()}_id, secondary_name AS {h2.lower()}_name,\n"
+                f"       strftime(secondary_start, '%Y-%m-%d') AS {h2.lower()}_date,\n"
+                f"       ROUND(distance_km, 1) AS distance_km, ROUND(lag_days, 1) AS lag_days,\n"
+                f"       total_economic_loss_usd AS {h2.lower()}_loss_usd, fatalities_total AS {h2.lower()}_fatalities\n"
+                f"FROM pairs\n"
+                f"ORDER BY distance_km ASC, lag_days ASC\n"
+                f"LIMIT {self._limit(e, 50)}"
+            )
+            return sql, f"Pairs of {p1} followed by {p2} within {dist_km:g} km and {days} days."
+
+        if intent == "CO_OCCURRENCE" and e.co_occur and len(e.disaster_types) >= 2:
+            dim = e.group_by if e.group_by in ("state", "country", "year", "month") else (
+                "country" if e.countries else "state"
+            )
+            col = DIM_COLS[dim]
+            hazards = e.disaster_types
+            n_haz = len(hazards)
+            hazard_names = ", ".join(PLURAL.get(h, h.lower()) for h in hazards)
+            filters_list = [f"d.disaster_type IN ({', '.join(lit(h) for h in hazards)})", f"d.{col} IS NOT NULL"]
+            if e.year_range:
+                filters_list.append(f"d.year BETWEEN {e.year_range[0]} AND {e.year_range[1]}")
+            elif e.year_op:
+                filters_list.append(f"d.year {e.year_op[0]} {e.year_op[1]}")
+            elif e.years:
+                filters_list.append(_in("d.year", e.years))
+            if e.months:
+                filters_list.append(_in("d.month", e.months))
+            if e.states:
+                filters_list.append(_in("d.state_province", e.states))
+            if e.countries:
+                filters_list.append(_in("d.country_iso3", e.countries))
+            if e.severity:
+                filters_list.append(_in("d.severity_tier", e.severity))
+            where_sql = " AND ".join(filters_list)
+
+            per_hazard_cols = ", ".join(
+                f"COUNT(*) FILTER (WHERE d.disaster_type = {lit(h)}) AS {PLURAL.get(h, h.lower()).replace(' ', '_')}"
+                for h in hazards
+            )
+            if e.co_occur in ("year", "month") and dim not in ("year", "month"):
+                period_col = "d.year" if e.co_occur == "year" else "strftime(d.start_time_utc, '%Y-%m')"
+                period_alias = "year" if e.co_occur == "year" else "year_month"
+                sum_cols = ", ".join(
+                    f"SUM({PLURAL.get(h, h.lower()).replace(' ', '_')}) AS {PLURAL.get(h, h.lower()).replace(' ', '_')}"
+                    for h in hazards
+                )
+                sql = (
+                    f"WITH co_periods AS (\n"
+                    f"    SELECT d.{col} AS {dim}, {period_col} AS {period_alias},\n"
+                    f"           COUNT(*) AS events, {per_hazard_cols},\n"
+                    f"           SUM(d.total_economic_loss_usd) AS loss_usd,\n"
+                    f"           SUM(d.fatalities_total) AS fatalities\n"
+                    f"    FROM disasters d\n"
+                    f"    WHERE {where_sql}\n"
+                    f"    GROUP BY 1, 2\n"
+                    f"    HAVING COUNT(DISTINCT d.disaster_type) = {n_haz}\n"
+                    f")\n"
+                    f"SELECT {dim},\n"
+                    f"       COUNT(*) AS matching_{e.co_occur}s,\n"
+                    f"       MIN({period_alias}) AS first_{e.co_occur},\n"
+                    f"       MAX({period_alias}) AS last_{e.co_occur},\n"
+                    f"       SUM(events) AS total_events,\n"
+                    f"       {sum_cols},\n"
+                    f"       SUM(loss_usd) AS loss_usd,\n"
+                    f"       SUM(fatalities) AS fatalities\n"
+                    f"FROM co_periods\n"
+                    f"GROUP BY 1\n"
+                    f"ORDER BY matching_{e.co_occur}s DESC, total_events DESC\n"
+                    f"LIMIT {self._limit(e, 60)}"
+                )
+                return sql, (
+                    f"{dim.title()}s where all {n_haz} hazards ({hazard_names}) occurred within the same {e.co_occur}."
+                )
+
+            sql = (
+                f"SELECT d.{col} AS {dim}, COUNT(*) AS total_events, {per_hazard_cols},\n"
+                f"       SUM(d.total_economic_loss_usd) AS loss_usd, SUM(d.fatalities_total) AS fatalities\n"
+                f"FROM disasters d\n"
+                f"WHERE {where_sql}\n"
+                f"GROUP BY 1\n"
+                f"HAVING COUNT(DISTINCT d.disaster_type) = {n_haz}\n"
+                f"ORDER BY total_events DESC\n"
+                f"LIMIT {self._limit(e, 60)}"
+            )
+            return sql, f"{dim.title()}s where all {n_haz} hazards ({hazard_names}) occurred."
 
         if intent == "GROUP_HAVING" and e.having:
             dim = e.group_by or "country"
@@ -199,10 +414,16 @@ class SQLBuilder:
         if intent == "TREND":
             agg = e.agg_col if e.agg_col in CORE_NUMERIC else None
             extra = f",\n       SUM({self._metric(agg)}) AS {agg}" if agg and agg not in ("total_economic_loss_usd", "fatalities_total") else ""
-            if len(e.disaster_types) >= 2:
+            series_col, series_alias = (
+                ("d.state_province", "state") if len(e.states) >= 2
+                else ("d.country_name", "country") if len(e.countries) >= 2
+                else ("d.disaster_type", "disaster_type") if len(e.disaster_types) >= 2
+                else (None, None)
+            )
+            if series_col:
                 sql = (
-                    f"SELECT d.year, d.disaster_type, COUNT(*) AS events, SUM(d.total_economic_loss_usd) AS loss_usd,\n"
-                    f"       SUM(d.fatalities_total) AS fatalities{extra}\nFROM disasters d{j}{self._where(e)}\n"
+                    f"SELECT d.year, {series_col} AS {series_alias}, COUNT(*) AS events, SUM(d.total_economic_loss_usd) AS loss_usd,\n"
+                    f"       SUM(d.fatalities_total) AS fatalities{extra}\nFROM disasters d{j}{self._where(e, f'{series_col} IS NOT NULL')}\n"
                     f"GROUP BY 1, 2\nORDER BY 1, 2"
                 )
             else:
@@ -214,15 +435,41 @@ class SQLBuilder:
             return sql, f"Year-by-year trend for {scope}."
 
         if intent == "SEASONAL":
-            sql = (
-                f"SELECT d.month, COUNT(*) AS events, SUM(d.total_economic_loss_usd) AS loss_usd,\n"
-                f"       SUM(d.fatalities_total) AS fatalities\nFROM disasters d{j}{self._where(e)}\nGROUP BY 1\nORDER BY 1"
+            series_col, series_alias = (
+                ("d.state_province", "state") if len(e.states) >= 2
+                else ("d.country_name", "country") if len(e.countries) >= 2
+                else ("d.disaster_type", "disaster_type") if len(e.disaster_types) >= 2
+                else (None, None)
             )
+            if series_col:
+                sql = (
+                    f"SELECT d.month, {series_col} AS {series_alias}, COUNT(*) AS events, SUM(d.total_economic_loss_usd) AS loss_usd,\n"
+                    f"       SUM(d.fatalities_total) AS fatalities\nFROM disasters d{j}{self._where(e, f'{series_col} IS NOT NULL')}\n"
+                    f"GROUP BY 1, 2\nORDER BY 1, 2"
+                )
+            else:
+                sql = (
+                    f"SELECT d.month, COUNT(*) AS events, SUM(d.total_economic_loss_usd) AS loss_usd,\n"
+                    f"       SUM(d.fatalities_total) AS fatalities\nFROM disasters d{j}{self._where(e)}\nGROUP BY 1\nORDER BY 1"
+                )
             return sql, f"Monthly seasonality for {scope}."
 
         if intent == "COUNT":
             if e.group_by:
                 return self.build("GROUP_BY", e)
+            multi = self._multi_dims(e)
+            if multi:
+                select_dims = ", ".join(f"d.{DIM_COLS[d]} AS {d}" for d in multi)
+                null_guards = [f"d.{DIM_COLS[d]} IS NOT NULL" for d in multi]
+                group_nums = ", ".join(str(i) for i in range(1, len(multi) + 1))
+                order = "1, events DESC" if len(multi) > 1 else "events DESC"
+                sql = (
+                    f"SELECT {select_dims}, COUNT(*) AS events, SUM(d.total_economic_loss_usd) AS loss_usd,\n"
+                    f"       SUM(d.fatalities_total) AS fatalities\n"
+                    f"FROM disasters d{j}{self._where(e, *null_guards)}\nGROUP BY {group_nums}\nORDER BY {order}\n"
+                    f"LIMIT {self._limit(e, 60)}"
+                )
+                return sql, f"Number of {scope}, broken down by {', '.join(multi)}."
             return f"SELECT COUNT(*) AS events\nFROM disasters d{j}{self._where(e)}", f"Number of {scope}."
 
         if intent in ("SUM", "AVG"):
@@ -231,7 +478,7 @@ class SQLBuilder:
                 intent = "AVG"
             fn = "SUM" if intent == "SUM" else "AVG"
             metric = self._metric(col)
-            j = self._joins(e, force_eq=col in EQ_COLS, force_storm=col in STORM_COLS)
+            j = self._joins(e, force_eq=col in EQ_COLS, force_storm=col in STORM_COLS, force_wf=col in WF_COLS)
             alias = ("total_" if fn == "SUM" else "avg_") + ALIASES.get(col, col)
             expr = f"ROUND({fn}({metric}), 2)" if fn == "AVG" else f"SUM({metric})"
             word = "Total" if fn == "SUM" else "Average"
@@ -244,6 +491,17 @@ class SQLBuilder:
                     f"LIMIT {self._limit(e, 25)}"
                 )
                 return sql, f"{word} {LABELS.get(col, col)} by {e.group_by} ({scope})."
+            multi = self._multi_dims(e)
+            if multi:
+                select_dims = ", ".join(f"d.{DIM_COLS[d]} AS {d}" for d in multi)
+                null_guards = [f"d.{DIM_COLS[d]} IS NOT NULL" for d in multi]
+                group_nums = ", ".join(str(i) for i in range(1, len(multi) + 1))
+                sql = (
+                    f"SELECT {select_dims}, COUNT(*) AS events, {expr} AS {alias}\n"
+                    f"FROM disasters d{j}{self._where(e, *null_guards)}\nGROUP BY {group_nums}\n"
+                    f"ORDER BY {alias} {e.order_dir} NULLS LAST\nLIMIT {self._limit(e, 60)}"
+                )
+                return sql, f"{word} {LABELS.get(col, col)} by {', '.join(multi)} ({scope})."
             sql = f"SELECT {expr} AS {alias}, COUNT(*) AS events\nFROM disasters d{j}{self._where(e)}"
             return sql, f"{word} {LABELS.get(col, col)} for {scope}."
 
@@ -368,6 +626,16 @@ class SQLBuilder:
                 f"FROM disasters d{j}{self._where(e)}\nGROUP BY 1\nORDER BY events DESC"
             )
             return sql, f"Hazard comparison ({scope})."
+
+        if intent in ("TOP_N", "MAX_MIN", "FILTER") and (e.agg_col in WF_COLS or any(c in WF_COLS for c, _, _ in e.metric_ops)):
+            j = self._joins(e, force_wf=True)
+            wf_op_col = next((c for c, _, _ in e.metric_ops if c in WF_COLS), None)
+            sort = self._metric(e.agg_col if e.agg_col in WF_COLS else (wf_op_col or "acres_burned"))
+            sql = (
+                f"SELECT {self._EVENT_COLS},\n       w.acres_burned, w.fire_cause, w.fire_weather_risk_score, w.risk_tier\n"
+                f"FROM disasters d{j}{self._where(e)}\nORDER BY {sort} {e.order_dir} NULLS LAST\nLIMIT {limit}"
+            )
+            return sql, f"Wildfire events ({scope}) with burned area and fire-weather risk."
 
         # TOP_N / MAX_MIN / FILTER: individual events.
         order_col = e.order_col if e.order_col in CORE_NUMERIC | {"start_time_utc"} else (
